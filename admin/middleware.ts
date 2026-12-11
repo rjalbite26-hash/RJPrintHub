@@ -3,7 +3,7 @@ declare const process: { env: { ADMIN_SESSION_VERIFY_URL?: string; ADMIN_BACKEND
 const SESSION_COOKIE = 'rjhub_admin_session';
 // Keep this default aligned with the /api rewrite in admin/vercel.json. These
 // values are public deployment addresses, not credentials or PIN secrets.
-const DEFAULT_BACKEND_ORIGIN = 'https://rj-print-hub-backend.vercel.app';
+const DEFAULT_BACKEND_ORIGIN = 'https://rjhub-printing-api-v2.rj-hub-printing-backend.workers.dev';
 
 function getCookie(request: Request, name: string): string {
   const prefix = `${name}=`;

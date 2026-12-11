@@ -51,7 +51,7 @@ interface GoogleAccountsOAuth2 {
     client_id: string;
     scope: string;
     ux_mode: 'popup';
-    prompt?: string;
+    select_account?: boolean;
     callback: (res: { code?: string }) => void;
   }) => { requestCode: () => void };
 }
@@ -417,7 +417,7 @@ export function CustomerLoginPage() {
       client_id: googleClientId,
       scope: 'openid email profile',
       ux_mode: 'popup',
-      prompt: 'select_account',
+      select_account: true,
       callback: async (res) => {
         if (!res.code) return;
         setSubmitting(true);
@@ -427,7 +427,7 @@ export function CustomerLoginPage() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
-            body: JSON.stringify({ code: res.code, redirectUri: 'postmessage' }),
+            body: JSON.stringify({ code: res.code, redirectUri: window.location.origin }),
           });
           const data = (await apiRes.json()) as {
             customer?: CustomerAuthAccount;

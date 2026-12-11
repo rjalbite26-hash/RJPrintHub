@@ -991,12 +991,33 @@ export function createPublicRouter(store: BackendStore): Router {
     const configuredClientId = process.env.GOOGLE_CLIENT_ID?.trim();
     const configuredClientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim();
 
+    // Google Identity Services popup codes are bound to the origin that opened
+    // the popup. Prefer the browser's Origin header over a caller-supplied
+    // redirectUri so stale clients cannot redeem codes with the legacy
+    // "postmessage" URI.
+    let googleRedirectUri = '';
+    const requestOrigin = req.get('origin');
+    if (requestOrigin) {
+      try {
+        const originUrl = new URL(requestOrigin);
+        if ((originUrl.protocol === 'https:' || originUrl.protocol === 'http:') && originUrl.origin !== 'null') {
+          googleRedirectUri = originUrl.origin;
+        }
+      } catch {
+        // Invalid or opaque origins are rejected below.
+      }
+    }
+
     let googleSub = '';
     let email = '';
     let fullName = '';
     let avatarUrl: string | undefined;
 
     if (authCode && configuredClientId && configuredClientSecret) {
+      if (!googleRedirectUri) {
+        res.status(400).json({ error: 'Restart Google sign-in from this website and try again.' });
+        return;
+      }
       try {
         const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
           method: 'POST',
@@ -1006,7 +1027,7 @@ export function createPublicRouter(store: BackendStore): Router {
             code: authCode,
             client_id: configuredClientId,
             client_secret: configuredClientSecret,
-            redirect_uri: cleanText(body.redirectUri) || 'postmessage',
+            redirect_uri: googleRedirectUri,
             grant_type: 'authorization_code',
           }),
         });

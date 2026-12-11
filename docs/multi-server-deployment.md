@@ -154,7 +154,12 @@ The workflows deploy from `main` after the relevant build/tests pass. Configure 
 | Secret `RAILWAY_TOKEN` | Railway project token for the backend project. |
 | Variables `RAILWAY_PROJECT_ID`, `RAILWAY_ENVIRONMENT_ID`, `RAILWAY_SERVICE_ID` | Target the existing Railway service. |
 | Secret `RENDER_DEPLOY_HOOK_URL` | Triggers the Render backend deploy after backend tests pass. |
-| Variable `ENABLE_CLOUD_RUN_DEPLOYMENT` | Leave unset or `false`. |
+| Variable `RAILWAY_BACKEND_CONFIGURED` | Keep `false` until the Railway runtime secrets are set and `/health` and `/api/health` pass. |
+| Variable `RENDER_BACKEND_CONFIGURED` | Keep `false` until the Render runtime secrets and deploy hook are set and both health checks pass. |
+| Variable `VERCEL_PRODUCTION_DEPLOYMENT_ENABLED` | Keep `false` until both backends are healthy, gateway secrets and `API_BACKENDS` are configured on the existing Vercel projects, and the Vercel account can deploy. |
+| Variable `ENABLE_CLOUD_RUN_DEPLOYMENT` | Keep `false` until billing and expected costs are reviewed and explicitly approved. |
+
+The three production deploy workflows require their corresponding configured flag to equal `true`; verification jobs still run while deployment is disabled. Set a flag only after its provider's environment settings and health checks are confirmed. This prevents a push to `main` from routing the customer API to a backend that cannot start or receive traffic.
 
 Do not set GitHub or Google Cloud Run identity secrets yet. After an explicit billing review only, a future manual Cloud Run run also requires `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_DEPLOY_SERVICE_ACCOUNT`, `GCP_PROJECT_ID`, Cloud Run Secret Manager values and the repository variable `ENABLE_CLOUD_RUN_DEPLOYMENT=true`. The action is `workflow_dispatch` only and also requires its billing-review checkbox.
 

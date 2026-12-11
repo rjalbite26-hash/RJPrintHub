@@ -42,7 +42,7 @@ jobs:
 
   deploy:
     needs: verify
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && vars.RENDER_BACKEND_CONFIGURED == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Trigger Render deployment

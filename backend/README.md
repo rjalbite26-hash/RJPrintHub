@@ -4,7 +4,7 @@ The backend is an Express API deployed as Node.js containers on Railway and Rend
 
 ## Local development
 
-Use Node.js 22.12 or newer.
+Use Node.js 24.7 or newer. The backend uses `crypto.argon2Sync`, which Node.js added in 24.7.
 
 ```powershell
 npm install

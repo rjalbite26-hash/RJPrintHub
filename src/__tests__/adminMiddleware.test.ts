@@ -28,7 +28,7 @@ describe('Admin Vercel PIN/session middleware', () => {
   it('allows a page only after the backend confirms an authenticated PIN session', async () => {
     const sessionToken = 'high-entropy-session-token';
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      expect(String(input)).toBe('https://rj-print-hub-backend.vercel.app/api/admin/auth/me');
+      expect(String(input)).toBe('https://rj-print-hub-customer-five.vercel.app/api/admin/auth/me');
       expect(new Headers(init?.headers).get('cookie')).toBe(`rjhub_admin_session=${sessionToken}`);
       expect(init?.cache).toBe('no-store');
       return Response.json({ stage: 'authenticated' });

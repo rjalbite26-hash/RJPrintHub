@@ -1,0 +1,11 @@
+node_modules
+dist
+.env
+.env.*
+!.env.example
+.dev.vars
+.wrangler
+.local-data
+cloudflare-secrets.json
+*.tsbuildinfo
+.git

@@ -1,9 +1,24 @@
 {
+  "git": {
+    "deploymentEnabled": false
+  },
   "rewrites": [
-    {
-      "source": "/api/:path*",
-      "destination": "https://rjhub-printing-api-v2.rj-hub-printing-backend.workers.dev/api/:path*"
-    },
     { "source": "/(.*)", "destination": "/index.html" }
+  ],
+  "regions": ["sin1"],
+  "functions": {
+    "api/**/*.ts": { "maxDuration": 30 }
+  },
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Frame-Options", "value": "DENY" },
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Referrer-Policy", "value": "no-referrer" },
+        { "key": "Permissions-Policy", "value": "camera=(), microphone=(), geolocation=()" },
+        { "key": "Strict-Transport-Security", "value": "max-age=63072000; includeSubDomains; preload" }
+      ]
+    }
   ]
 }

@@ -4766,8 +4766,14 @@ export class SupabaseStore implements BackendStore {
 export function createStore(): BackendStore {
   const url = process.env.SUPABASE_URL?.trim();
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (Boolean(url) !== Boolean(key)) {
+    throw new Error('Configure both SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, or leave both unset for local development.');
+  }
   if (url && key) {
     return new SupabaseStore(url, key);
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Production backends require SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY; local file storage is disabled.');
   }
   return new LocalFileStore();
 }

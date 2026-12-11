@@ -188,7 +188,7 @@ describe('RJ HUB Printing public website (customer-only, zero admin routes or de
       );
 
       expect(screen.getByRole('alert')).toHaveTextContent(/we couldn’t load this page/i);
-      expect(screen.getByRole('button', { name: /try again/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /try this page again/i })).toBeInTheDocument();
       expect(screen.getByRole('link', { name: /go to home/i })).toHaveAttribute('href', '/');
     } finally {
       consoleError.mockRestore();

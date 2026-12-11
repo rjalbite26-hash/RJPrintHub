@@ -1,0 +1,65 @@
+name: Cloud Run backend (disabled until billing approval)
+
+on:
+  workflow_dispatch:
+    inputs:
+      billing_review_approved:
+        description: Confirm Cloud Billing requirements and possible charges were reviewed and approved.
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      enabled: ${{ steps.check.outputs.enabled }}
+    steps:
+      - id: check
+        env:
+          BILLING_REVIEW_APPROVED: ${{ inputs.billing_review_approved }}
+          ENABLE_CLOUD_RUN_DEPLOYMENT: ${{ vars.ENABLE_CLOUD_RUN_DEPLOYMENT }}
+        run: |
+          if [ "$BILLING_REVIEW_APPROVED" = "true" ] && [ "$ENABLE_CLOUD_RUN_DEPLOYMENT" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Cloud Run remains disabled. Review billing, set the repository variable, and dispatch again only after approval."
+          fi
+
+  deploy:
+    needs: gate
+    if: needs.gate.outputs.enabled == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Deploy one scale-to-zero Cloud Run instance
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_REGION: asia-southeast1
+        run: |
+          gcloud run deploy rjhub-backend-cloud-run \
+            --source backend \
+            --project "$GCP_PROJECT_ID" \
+            --region "$GCP_REGION" \
+            --platform managed \
+            --allow-unauthenticated \
+            --min 0 \
+            --max 1 \
+            --cpu 1 \
+            --memory 512Mi \
+            --concurrency 40 \
+            --timeout 30 \
+            --set-env-vars "NODE_ENV=production,BACKEND_SERVER_NAME=cloud-run,PORT=8080,PUBLIC_ORIGIN=https://rj-print-hub-customer-five.vercel.app,ADMIN_ORIGIN=https://rj-print-hub-admin-theta.vercel.app,FIREBASE_CONTINUE_URL=https://rj-print-hub-customer-five.vercel.app/login?verification=complete" \
+            --set-secrets "SUPABASE_URL=supabase-url:latest,SUPABASE_SERVICE_ROLE_KEY=supabase-service-role-key:latest,BACKEND_GATEWAY_SECRET=backend-gateway-secret:latest,TOTP_ENCRYPTION_KEY=totp-encryption-key:latest,ADMIN_JWT_SECRET=admin-jwt-secret:latest,GOOGLE_CLIENT_ID=google-client-id:latest,GOOGLE_CLIENT_SECRET=google-client-secret:latest,CUSTOMER_EMAIL_OTP_SECRET=customer-email-otp-secret:latest,EMAIL_FROM=email-from:latest,BREVO_API_KEY=brevo-api-key:latest,FIREBASE_SERVICE_ACCOUNT_JSON_BASE64=firebase-service-account-base64:latest"

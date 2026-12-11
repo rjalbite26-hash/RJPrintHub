@@ -7,6 +7,10 @@ admin/dist/
 .env.*
 !.env.example
 backend/.env
+backend/.dev.vars
+backend/.wrangler/
+backend/cloudflare-secrets.json
+backend/.cloudflare-dry-run-secrets.json
 admin/.env
 backend/.local-data/
 *.local
@@ -16,3 +20,5 @@ backend/.local-data/
 .agents/
 .impeccable/
 ponytail-5.3.3/
+.vercel
+.env*

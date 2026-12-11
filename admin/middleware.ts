@@ -1,9 +1,8 @@
 declare const process: { env: { ADMIN_SESSION_VERIFY_URL?: string; ADMIN_BACKEND_ORIGIN?: string } };
 
 const SESSION_COOKIE = 'rjhub_admin_session';
-// Keep this default aligned with the /api rewrite in admin/vercel.json. These
-// values are public deployment addresses, not credentials or PIN secrets.
-const DEFAULT_BACKEND_ORIGIN = 'https://rjhub-printing-api-v2.rj-hub-printing-backend.workers.dev';
+// The Admin session check goes through the customer Vercel API gateway.
+const DEFAULT_BACKEND_ORIGIN = 'https://rj-print-hub-customer-five.vercel.app';
 
 function getCookie(request: Request, name: string): string {
   const prefix = `${name}=`;
@@ -33,9 +32,6 @@ function getSessionVerifyUrl(): string {
 
 export default async function middleware(request: Request) {
   const { pathname } = new URL(request.url);
-
-  // Public APIs, including customer APIs, are served by their own backend
-  // routes. Admin APIs enforce the same session independently on the server.
   if (pathname.startsWith('/api/') || isPublicAsset(pathname) || pathname === '/login') return undefined;
 
   const sessionToken = getCookie(request, SESSION_COOKIE);

@@ -8,8 +8,10 @@ import type { BackendStore } from './db/types.js';
 import { createAdminAuthRouter } from './routes/adminAuth.js';
 import { createAdminOpsRouter } from './routes/adminOps.js';
 import { createPublicRouter } from './routes/public.js';
+import { requireApiGateway } from './middleware/requireGateway.js';
 import { securityHeadersMiddleware } from './security/headers.js';
 import { logServerDiagnostic, requestIdFor } from './utils/diagnostics.js';
+import { hostname } from 'node:os';
 
 function normalizeOrigin(value: string): string | null {
   try {
@@ -29,20 +31,14 @@ export function createApp(customStore?: BackendStore, app: Express = express()):
     process.env.ADMIN_ORIGIN?.trim() || 'http://localhost:5174',
     process.env.CORS_ALLOWED_ORIGINS?.trim() || '',
   ].flatMap((value) => value.split(',').map((origin) => origin.trim()).filter(Boolean));
+  const localDevelopmentOrigins = process.env.NODE_ENV === 'production'
+    ? []
+    : ['http://localhost:5173', 'http://localhost:5174', 'http://127.0.0.1:5173', 'http://127.0.0.1:5174'];
   const allowedOrigins = new Set([
     ...configuredOrigins.map(normalizeOrigin).filter((origin): origin is string => Boolean(origin)),
-    // Local frontend development may call a production API while the backend
-    // has production PUBLIC_ORIGIN/ADMIN_ORIGIN values configured.
-    'http://localhost:5173',
-    'http://localhost:5174',
-    'http://127.0.0.1:5173',
-    'http://127.0.0.1:5174',
-    'https://rj-print-hub.vercel.app',
-    'https://rj-print-hub-customer.vercel.app',
-    'https://rj-print-hub-admin-xi.vercel.app',
-    'https://rj-print-hub-admin.vercel.app',
-    'https://rjhubprinting.com',
-    'https://admin.rjhubprinting.com',
+    ...localDevelopmentOrigins,
+    'https://rj-print-hub-customer-five.vercel.app',
+    'https://rj-print-hub-admin-theta.vercel.app',
   ]);
 
   const instanceId = process.env.INSTANCE_ID?.trim() || `${os.hostname()}-${process.pid}`;
@@ -91,7 +87,29 @@ export function createApp(customStore?: BackendStore, app: Express = express()):
     }),
   );
   app.use(cookieParser());
+  app.use('/api', requireApiGateway);
   app.use(express.json({ limit: '8mb' }));
+
+  const healthCheck: express.RequestHandler = async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      // A light catalog read verifies that this instance can reach its shared
+      // data store before the platform marks it ready.
+      await store.getServices();
+      res.status(200).json({
+        ok: true,
+        serverName: process.env.BACKEND_SERVER_NAME?.trim() || 'local',
+        instanceId: process.env.RAILWAY_REPLICA_ID?.trim()
+          || process.env.RENDER_INSTANCE_ID?.trim()
+          || process.env.K_REVISION?.trim()
+          || hostname(),
+        timestamp: new Date().toISOString(),
+      });
+    } catch {
+      res.status(503).json({ ok: false, serverName: process.env.BACKEND_SERVER_NAME?.trim() || 'local' });
+    }
+  };
+  app.get('/health', healthCheck);
 
   app.use('/api', createPublicRouter(store));
   app.use('/api/admin/auth', createAdminAuthRouter(store));

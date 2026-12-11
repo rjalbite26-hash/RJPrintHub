@@ -25,6 +25,11 @@ function getTrustedProxyIps(): Set<string> {
 }
 
 export function extractRequestIp(req: Request): string {
+  if (process.env.BACKEND_GATEWAY_SECRET?.trim()) {
+    // The production gateway authenticates itself with a shared secret and
+    // overwrites X-Real-IP from Vercel's platform-owned client IP header.
+    return normalizeIp(req.get('x-real-ip'));
+  }
   if (process.env.VERCEL === '1') {
     // This Vercel-owned header is set at the platform edge. Do not fall back
     // to generic forwarding headers, which a client or proxy may spoof.

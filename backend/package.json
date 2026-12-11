@@ -3,14 +3,14 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=24.7.0"
+  },
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "cf:dev": "wrangler dev",
-    "cf:deploy": "wrangler deploy",
-    "cf:types": "wrangler types",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run",
+    "test": "vitest run src",
     "provision-admin": "tsx src/scripts/provisionAdmin.ts"
   },
   "dependencies": {
@@ -32,7 +32,6 @@
     "supertest": "^7.1.0",
     "tsx": "^4.19.3",
     "typescript": "^5.8.3",
-    "vitest": "^3.1.4",
-    "wrangler": "^4.173.1"
+    "vitest": "^3.1.4"
   }
 }

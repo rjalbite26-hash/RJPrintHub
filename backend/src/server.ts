@@ -9,6 +9,37 @@ if (fs.existsSync(envPath) && typeof process.loadEnvFile === 'function') {
   process.loadEnvFile(envPath);
 }
 
+if (process.env.NODE_ENV === 'production') {
+  const requiredProductionVariables = [
+    'SUPABASE_URL',
+    'SUPABASE_SERVICE_ROLE_KEY',
+    'BACKEND_GATEWAY_SECRET',
+    'TOTP_ENCRYPTION_KEY',
+    'ADMIN_JWT_SECRET',
+    'GOOGLE_CLIENT_ID',
+    'CUSTOMER_EMAIL_OTP_SECRET',
+    'EMAIL_FROM',
+  ];
+  const missingVariables = requiredProductionVariables.filter((name) => !process.env[name]?.trim());
+  if (missingVariables.length) {
+    throw new Error(`Production backend is missing required environment variables: ${missingVariables.join(', ')}.`);
+  }
+  if (!process.env.BREVO_API_KEY?.trim()
+    && (!process.env.SMTP_HOST?.trim() || !process.env.SMTP_USER?.trim() || !process.env.SMTP_PASS?.trim())) {
+    throw new Error('Configure BREVO_API_KEY or all of SMTP_HOST, SMTP_USER, and SMTP_PASS for production email delivery.');
+  }
+  if (process.env.TOTP_ENCRYPTION_KEY === 'dev-local-only-32-byte-secret-key!'
+    || process.env.ADMIN_JWT_SECRET === 'dev-admin-jwt-secret') {
+    throw new Error('Production backend cannot use development authentication secrets.');
+  }
+  if ((process.env.BACKEND_GATEWAY_SECRET?.trim().length ?? 0) < 32
+    || (process.env.TOTP_ENCRYPTION_KEY?.trim().length ?? 0) < 32
+    || (process.env.ADMIN_JWT_SECRET?.trim().length ?? 0) < 32
+    || (process.env.CUSTOMER_EMAIL_OTP_SECRET?.trim().length ?? 0) < 32) {
+    throw new Error('Production gateway, authentication, and email secrets must each contain at least 32 characters.');
+  }
+}
+
 const port = Number(process.env.PORT || 3001);
 const rawWorkers = process.env.CLUSTER_WORKERS?.trim().toLowerCase();
 const workerCount = rawWorkers === 'auto'

@@ -1,0 +1,36 @@
+# Dormant reference configuration. Do not apply until Cloud Billing has been
+# reviewed and the Cloud Run workflow's two deployment gates are approved.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: rjhub-backend-cloud-run
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "1"
+        run.googleapis.com/cpu-throttling: "true"
+        run.googleapis.com/execution-environment: gen2
+    spec:
+      containerConcurrency: 40
+      timeoutSeconds: 30
+      containers:
+        - image: REPLACE_WITH_ARTIFACT_REGISTRY_IMAGE
+          ports:
+            - name: http1
+              containerPort: 8080
+          resources:
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: BACKEND_SERVER_NAME
+              value: cloud-run
+            - name: PORT
+              value: "8080"

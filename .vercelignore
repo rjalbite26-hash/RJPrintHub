@@ -1,0 +1,11 @@
+.env*
+**/.env*
+dist/
+**/dist/
+node_modules/
+**/node_modules/
+*.tsbuildinfo
+**/*.tsbuildinfo
+backend/
+supabase/
+IT-14-Final-Project_Print-HUB-Customization-Printing-Services/

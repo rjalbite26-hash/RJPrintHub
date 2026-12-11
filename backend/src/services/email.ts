@@ -21,12 +21,47 @@ function createTransporter() {
   });
 }
 
-export async function sendCustomerEmailCode(email: string, code: string): Promise<void> {
+interface TransactionalEmail {
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+}
+
+async function deliverEmail(message: TransactionalEmail): Promise<void> {
   const from = process.env.EMAIL_FROM?.trim();
   if (!from) throw new Error('Email delivery is not configured. Set EMAIL_FROM.');
+  const apiKey = process.env.BREVO_API_KEY?.trim();
+  if (apiKey) {
+    const senderMatch = /^(.*?)\s*<([^<>]+)>$/.exec(from);
+    const sender = senderMatch
+      ? { name: senderMatch[1]!.trim(), email: senderMatch[2]!.trim() }
+      : { email: from };
+    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        sender,
+        to: [{ email: message.to }],
+        subject: message.subject,
+        textContent: message.text,
+        htmlContent: message.html,
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error(`Transactional email provider returned HTTP ${response.status}.`);
+    return;
+  }
 
-  await createTransporter().sendMail({
-    from,
+  await createTransporter().sendMail({ from, ...message });
+}
+
+export async function sendCustomerEmailCode(email: string, code: string): Promise<void> {
+  await deliverEmail({
     to: email,
     subject: 'Your RJ Print HUB verification code',
     text: `Your RJ Print HUB verification code is ${code}. It expires in 10 minutes. If you did not request this code, you can ignore this email.`,
@@ -35,11 +70,7 @@ export async function sendCustomerEmailCode(email: string, code: string): Promis
 }
 
 export async function sendCustomerPasswordResetCode(email: string, code: string): Promise<void> {
-  const from = process.env.EMAIL_FROM?.trim();
-  if (!from) throw new Error('Email delivery is not configured. Set EMAIL_FROM.');
-
-  await createTransporter().sendMail({
-    from,
+  await deliverEmail({
     to: email,
     subject: 'Reset your RJ Print HUB password',
     text: `Your RJ Print HUB password reset code is ${code}. It expires in 10 minutes. If you did not request a password reset, you can ignore this email.`,
@@ -48,16 +79,13 @@ export async function sendCustomerPasswordResetCode(email: string, code: string)
 }
 
 export async function sendCustomerEmailVerificationLink(email: string, verificationLink: string): Promise<void> {
-  const from = process.env.EMAIL_FROM?.trim();
-  if (!from) throw new Error('Email delivery is not configured. Set EMAIL_FROM.');
   const safeVerificationLink = verificationLink
     .replaceAll('&', '&amp;')
     .replaceAll('"', '&quot;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;');
 
-  await createTransporter().sendMail({
-    from,
+  await deliverEmail({
     to: email,
     subject: 'Verify your RJ Print HUB email',
     text: `Please verify your RJ Print HUB email by opening this link: ${verificationLink}\n\nIf you did not create this account, you can ignore this email.`,

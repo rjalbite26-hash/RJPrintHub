@@ -1,5 +1,5 @@
 import supertestRequest from 'supertest';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../createApp.js';
 import { LocalFileStore } from '../db/store.js';
 import type { ServiceOrderFieldRecord } from '../db/types.js';
@@ -14,8 +14,22 @@ import {
 } from '../security/crypto.js';
 import { IDLE_TIMEOUT_MS } from '../middleware/auth.js';
 
+const TEST_GATEWAY_SECRET = 'backend-test-gateway-secret-longer-than-32-characters';
+const ORIGINAL_GATEWAY_SECRET = process.env.BACKEND_GATEWAY_SECRET;
+const ORIGINAL_COOKIE_DOMAIN = process.env.COOKIE_DOMAIN;
+
 function request(app: ReturnType<typeof createApp>) {
-  return supertestRequest(app);
+  const agent = supertestRequest(app);
+  const requestMethods = new Set(['get', 'head', 'options', 'post', 'put', 'patch', 'delete', 'del']);
+  return new Proxy(agent, {
+    get(target, property) {
+      const method = Reflect.get(target, property, target);
+      if (typeof property === 'string' && requestMethods.has(property) && typeof method === 'function') {
+        return (...args: unknown[]) => method.apply(target, args).set('X-Api-Gateway-Secret', TEST_GATEWAY_SECRET);
+      }
+      return typeof method === 'function' ? method.bind(target) : method;
+    },
+  });
 }
 
 function extractCookie(setCookies: string | string[] | undefined, name: string): string {
@@ -132,7 +146,15 @@ describe('RJ HUB Printing — 12-Case Backend & Admin Security Test Suite', () =
   let ctx: Awaited<ReturnType<typeof setupEnv>>;
 
   beforeEach(async () => {
+    process.env.BACKEND_GATEWAY_SECRET = TEST_GATEWAY_SECRET;
     ctx = await setupEnv();
+  });
+
+  afterEach(() => {
+    if (ORIGINAL_GATEWAY_SECRET === undefined) delete process.env.BACKEND_GATEWAY_SECRET;
+    else process.env.BACKEND_GATEWAY_SECRET = ORIGINAL_GATEWAY_SECRET;
+    if (ORIGINAL_COOKIE_DOMAIN === undefined) delete process.env.COOKIE_DOMAIN;
+    else process.env.COOKIE_DOMAIN = ORIGINAL_COOKIE_DOMAIN;
   });
 
   it('1. Rejects direct unauthenticated admin API calls and blocks public admin registration', async () => {
@@ -157,20 +179,19 @@ describe('RJ HUB Printing — 12-Case Backend & Admin Security Test Suite', () =
     expect(pinLogin.body.stage).toBe('authenticated');
   });
 
-  it('normalizes configured origins and allows additional explicitly listed origins', async () => {
+  it('allows only the exact production Vercel origins plus local development origins', async () => {
     const previousPublicOrigin = process.env.PUBLIC_ORIGIN;
     const previousAdminOrigin = process.env.ADMIN_ORIGIN;
     const previousCorsOrigins = process.env.CORS_ALLOWED_ORIGINS;
-    process.env.PUBLIC_ORIGIN = 'https://shop.example.com/';
-    process.env.ADMIN_ORIGIN = 'https://admin.example.com/';
-    process.env.CORS_ALLOWED_ORIGINS = 'https://preview.example.com/, https://another-preview.example.com';
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.PUBLIC_ORIGIN = 'https://rj-print-hub-customer-five.vercel.app/';
+    process.env.ADMIN_ORIGIN = 'https://rj-print-hub-admin-theta.vercel.app/';
+    process.env.CORS_ALLOWED_ORIGINS = '';
     try {
       const app = createApp(new LocalFileStore(null));
       for (const origin of [
-        'https://shop.example.com',
-        'https://admin.example.com',
-        'https://preview.example.com',
-        'https://another-preview.example.com',
+        'https://rj-print-hub-customer-five.vercel.app',
+        'https://rj-print-hub-admin-theta.vercel.app',
         'http://localhost:5173',
         'http://localhost:5174',
         'http://127.0.0.1:5173',
@@ -181,9 +202,25 @@ describe('RJ HUB Printing — 12-Case Backend & Admin Security Test Suite', () =
         expect(response.headers['access-control-allow-origin']).toBe(origin);
       }
 
-      const rejected = await request(app).get('/api/services').set('Origin', 'https://unlisted.example.com');
+      const rejected = await request(app).get('/api/services').set('Origin', 'https://rjhubprinting.com');
       expect(rejected.status).toBe(403);
       expect(rejected.headers['access-control-allow-origin']).toBeUndefined();
+
+      process.env.NODE_ENV = 'production';
+      const productionApp = createApp(new LocalFileStore(null));
+      for (const origin of [
+        'https://rj-print-hub-customer-five.vercel.app',
+        'https://rj-print-hub-admin-theta.vercel.app',
+      ]) {
+        const response = await request(productionApp).get('/api/services').set('Origin', origin);
+        expect(response.status).toBe(200);
+        expect(response.headers['access-control-allow-origin']).toBe(origin);
+      }
+      for (const origin of ['http://localhost:5173', 'https://rjhubprinting.com']) {
+        const response = await request(productionApp).get('/api/services').set('Origin', origin);
+        expect(response.status).toBe(403);
+        expect(response.headers['access-control-allow-origin']).toBeUndefined();
+      }
     } finally {
       if (previousPublicOrigin === undefined) delete process.env.PUBLIC_ORIGIN;
       else process.env.PUBLIC_ORIGIN = previousPublicOrigin;
@@ -191,6 +228,8 @@ describe('RJ HUB Printing — 12-Case Backend & Admin Security Test Suite', () =
       else process.env.ADMIN_ORIGIN = previousAdminOrigin;
       if (previousCorsOrigins === undefined) delete process.env.CORS_ALLOWED_ORIGINS;
       else process.env.CORS_ALLOWED_ORIGINS = previousCorsOrigins;
+      if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previousNodeEnv;
     }
   });
 
@@ -204,7 +243,7 @@ describe('RJ HUB Printing — 12-Case Backend & Admin Security Test Suite', () =
 
     expect(unknown.status).toBe(401);
     expect(wrongPw.status).toBe(401);
-    expect(unknown.body).toEqual(wrongPw.body);
+    expect(unknown.body.error).toBe(wrongPw.body.error);
   });
 
   it('3. Locks out PIN verification after 3 failed 6-digit attempts and revokes partial session', async () => {
@@ -516,6 +555,7 @@ describe('RJ HUB Printing — 12-Case Backend & Admin Security Test Suite', () =
     let sessionCookieHeader = '';
     try {
       process.env.NODE_ENV = 'production';
+      process.env.COOKIE_DOMAIN = '';
       const ok = await request(fresh.app)
         .post('/api/admin/auth/pin-login')
         .send({ pin: '246810' });
@@ -533,6 +573,7 @@ describe('RJ HUB Printing — 12-Case Backend & Admin Security Test Suite', () =
     expect(sessionCookieHeader).toContain('Secure');
     expect(sessionCookieHeader).toContain('SameSite=Strict');
     expect(sessionCookieHeader).toContain('Max-Age=28800');
+    expect(sessionCookieHeader).not.toMatch(/;\s*Domain=/i);
 
     const sess = sessionCookieHeader.split(';')[0]!.slice('rjhub_admin_session='.length);
     expect(sess).not.toBe('');

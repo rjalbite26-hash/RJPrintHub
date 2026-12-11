@@ -1,0 +1,30 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "rjhub-printing-api-v2",
+  "main": "./worker.ts",
+  "compatibility_date": "2026-12-11",
+  "compatibility_flags": [
+    "nodejs_compat",
+    "enable_nodejs_http_server_modules"
+  ],
+  "workers_dev": true,
+  "limits": {
+    "cpu_ms": 30000
+  },
+  "secrets": {
+    "required": [
+      "SUPABASE_URL",
+      "SUPABASE_SERVICE_ROLE_KEY",
+      "TOTP_ENCRYPTION_KEY",
+      "ADMIN_JWT_SECRET",
+      "GOOGLE_CLIENT_ID",
+      "GOOGLE_CLIENT_SECRET"
+    ]
+  },
+  "vars": {
+    "NODE_ENV": "production",
+    "PUBLIC_ORIGIN": "https://rjhubprinting.com",
+    "ADMIN_ORIGIN": "https://admin.rjhubprinting.com",
+    "CORS_ALLOWED_ORIGINS": "https://rj-print-hub-customer-five.vercel.app,https://rj-print-hub-admin-theta.vercel.app"
+  }
+}

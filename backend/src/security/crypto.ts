@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { argon2id } from 'hash-wasm';
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const ARGON2_PARAMS = {
@@ -74,6 +75,73 @@ export function verifyArgon2(plain: string, encoded: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Argon2 compatibility for runtimes such as Cloudflare Workers where
+ * node:crypto.argon2Sync is unavailable. Keep the existing PHC hash format so
+ * provisioned administrator credentials remain valid across both runtimes.
+ */
+export async function hashArgon2Portable(plain: string): Promise<string> {
+  const salt = crypto.randomBytes(16);
+  const derived = await argon2id({
+    password: Buffer.from(plain, 'utf8'),
+    salt,
+    parallelism: ARGON2_PARAMS.parallelism,
+    iterations: ARGON2_PARAMS.passes,
+    memorySize: ARGON2_PARAMS.memory,
+    hashLength: ARGON2_PARAMS.tagLength,
+    outputType: 'binary',
+  });
+  return `$argon2id$v=19$m=${ARGON2_PARAMS.memory},t=${ARGON2_PARAMS.passes},p=${ARGON2_PARAMS.parallelism}$${salt.toString('base64')}$${Buffer.from(derived).toString('base64')}`;
+}
+
+export async function verifyArgon2Portable(plain: string, encoded: string): Promise<boolean> {
+  const match = /^\$argon2id\$v=19\$m=(\d+),t=(\d+),p=(\d+)\$([^$]+)\$([^$]+)$/.exec(encoded);
+  if (!match) return false;
+
+  const memory = Number(match[1]);
+  const iterations = Number(match[2]);
+  const parallelism = Number(match[3]);
+  // These are the only parameters this app has used to create admin hashes.
+  // Requiring the known profile also prevents corrupt stored data from asking
+  // the Worker to allocate arbitrary amounts of memory or CPU.
+  if (
+    memory !== ARGON2_PARAMS.memory ||
+    iterations !== ARGON2_PARAMS.passes ||
+    parallelism !== ARGON2_PARAMS.parallelism
+  ) return false;
+
+  try {
+    const salt = Buffer.from(match[4]!, 'base64');
+    const expected = Buffer.from(match[5]!, 'base64');
+    if (salt.length !== 16 || expected.length !== ARGON2_PARAMS.tagLength) return false;
+
+    const derived = await argon2id({
+      password: Buffer.from(plain, 'utf8'),
+      salt,
+      parallelism,
+      iterations,
+      memorySize: memory,
+      hashLength: expected.length,
+      outputType: 'binary',
+    });
+    const actual = Buffer.from(derived);
+    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
+
+export async function generateRecoveryCodesPortable(count = 8): Promise<{ plain: string[]; hashes: string[] }> {
+  const plain: string[] = [];
+  const hashes: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const code = `${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    plain.push(code);
+    hashes.push(await hashArgon2Portable(code));
+  }
+  return { plain, hashes };
 }
 
 function getAesKey(): Buffer {

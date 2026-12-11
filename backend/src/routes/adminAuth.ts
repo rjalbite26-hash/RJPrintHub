@@ -11,12 +11,12 @@ import {
   buildOtpAuthUri,
   decryptSecret,
   encryptSecret,
-  generateRecoveryCodes,
+  generateRecoveryCodesPortable,
   generateTotpSecret,
-  hashArgon2,
+  hashArgon2Portable,
   randomToken,
   sha256Hex,
-  verifyArgon2,
+  verifyArgon2Portable,
   verifyTotpCode,
 } from '../security/crypto.js';
 import { CSRF_COOKIE_NAME, SESSION_COOKIE_NAME } from '../security/csrf.js';
@@ -140,7 +140,7 @@ export function createAdminAuthRouter(store: BackendStore): Router {
     const admins = await store.listAdmins();
     let matched: AdminRecord | null = null;
     for (const candidate of admins) {
-      if (verifyArgon2(pin, candidate.pinHash)) {
+      if (await verifyArgon2Portable(pin, candidate.pinHash)) {
         matched = candidate;
         break;
       }
@@ -289,7 +289,7 @@ export function createAdminAuthRouter(store: BackendStore): Router {
       return;
     }
 
-    const passwordValid = verifyArgon2(password, admin.passwordHash);
+    const passwordValid = await verifyArgon2Portable(password, admin.passwordHash);
     if (!passwordValid) {
       const nextFails = admin.failedLoginAttempts + 1;
       const lockedUntil =
@@ -382,7 +382,7 @@ export function createAdminAuthRouter(store: BackendStore): Router {
       }
 
       const pin = cleanText(body.pin);
-      if (!verifyArgon2(pin, admin.pinHash)) {
+      if (!await verifyArgon2Portable(pin, admin.pinHash)) {
         const nextPinFails = admin.pinFailedAttempts + 1;
         const locked = nextPinFails >= MAX_PIN_ATTEMPTS;
         const lockUntilIso = locked
@@ -493,7 +493,13 @@ export function createAdminAuthRouter(store: BackendStore): Router {
           nextTotpStep = check.step;
         }
       } else {
-        const matchIdx = admin.recoveryCodeHashes.findIndex((h) => verifyArgon2(code, h));
+        let matchIdx = -1;
+        for (let index = 0; index < admin.recoveryCodeHashes.length; index += 1) {
+          if (await verifyArgon2Portable(code, admin.recoveryCodeHashes[index]!)) {
+            matchIdx = index;
+            break;
+          }
+        }
         if (matchIdx >= 0) {
           verified = true;
           nextRecoveryHashes = admin.recoveryCodeHashes.filter((_, idx) => idx !== matchIdx);
@@ -563,7 +569,7 @@ export function createAdminAuthRouter(store: BackendStore): Router {
         return;
       }
 
-      if (!verifyArgon2(cleanText(body.pin), admin.pinHash)) {
+      if (!await verifyArgon2Portable(cleanText(body.pin), admin.pinHash)) {
         await store.appendSecurityLog({
           eventType: 'REAUTH_FAILED',
           severity: 'warn',
@@ -594,7 +600,7 @@ export function createAdminAuthRouter(store: BackendStore): Router {
 
       if (action === 'begin') {
         const secret = generateTotpSecret();
-        const { plain, hashes } = generateRecoveryCodes(8);
+        const { plain, hashes } = await generateRecoveryCodesPortable(8);
         pendingTotpEnroll.set(admin.id, { secret, recoveryPlain: plain, recoveryHashes: hashes });
         res.json({
           secret,
@@ -652,12 +658,12 @@ export function createAdminAuthRouter(store: BackendStore): Router {
         res.status(400).json({ error: curErr || nextErr });
         return;
       }
-      if (!verifyArgon2(cleanText(body.currentPin), admin.pinHash)) {
+      if (!await verifyArgon2Portable(cleanText(body.currentPin), admin.pinHash)) {
         res.status(401).json({ error: 'Current 6-digit PIN is incorrect.' });
         return;
       }
       await store.updateAdminSecurity(admin.id, {
-        pinHash: hashArgon2(cleanText(body.newPin)),
+        pinHash: await hashArgon2Portable(cleanText(body.newPin)),
         pinFailedAttempts: 0,
         pinLockedUntil: null,
       });

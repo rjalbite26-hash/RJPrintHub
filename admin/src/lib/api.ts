@@ -64,6 +64,7 @@ function affectedCachePaths(path: string): string[] {
     return ['/api/admin/inquiries', '/api/admin/dashboard', '/api/admin/clients'];
   }
   if (path.startsWith('/api/admin/clients')) return ['/api/admin/clients', '/api/admin/dashboard'];
+  if (path.startsWith('/api/admin/walk-in-orders')) return ['/api/admin/walk-in-orders', '/api/admin/dashboard'];
   if (path.startsWith('/api/admin/services')) return ['/api/admin/services', '/api/admin/dashboard'];
   if (path.startsWith('/api/admin/shop-hours')) return ['/api/admin/shop-hours'];
   if (path.startsWith('/api/admin/blog-photos')) return ['/api/admin/blog-photos'];

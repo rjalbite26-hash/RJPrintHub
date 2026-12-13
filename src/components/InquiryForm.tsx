@@ -247,8 +247,8 @@ export function InquiryForm({
   const submissionFingerprintRef = useRef<string | null>(null);
   const [submittedInquiry, setSubmittedInquiry] = useState<Inquiry | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
-  const [reviewPayload, setReviewPayload] = useState<InquiryDraft | null>(null);
-  const [reviewedServiceSettingsSignature, setReviewedServiceSettingsSignature] = useState('');
+  const [reviewPayload] = useState<InquiryDraft | null>(null);
+  const [reviewedServiceSettingsSignature] = useState('');
   const [serviceFieldValues, setServiceFieldValues] = useState<Record<string, Record<string, string>>>(() => {
     const existingAnswers = existingInquiry?.orderFieldAnswers?.[resolvedInitialService ?? ''];
     return resolvedInitialService

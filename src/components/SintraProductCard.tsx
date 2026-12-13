@@ -52,7 +52,7 @@ export function SintraProductCard({ active, renderPreview, preloadPreview, onDra
     <article className="sintra-product-card" aria-label="Custom A4 Sintra board product card">
       <div className="sintra-product-card__preview-wrap">
         {previewStatus === 'ready' ? (
-          <Suspense fallback={<ThreePreviewPlaceholder loading />}>
+          <Suspense fallback={<ThreePreviewPlaceholder loading imageSrc="/products/sintra-board-a4-stand.jpg" />}>
             <InteractiveSintraBoard
               active={active}
               renderPreview={renderPreview}
@@ -66,7 +66,7 @@ export function SintraProductCard({ active, renderPreview, preloadPreview, onDra
             />
           </Suspense>
         ) : (
-          <ThreePreviewPlaceholder loading={previewStatus === 'loading'} error={previewStatus === 'error'} />
+          <ThreePreviewPlaceholder loading={previewStatus === 'loading'} error={previewStatus === 'error'} imageSrc="/products/sintra-board-a4-stand.jpg" />
         )}
         <span className="mug-product-card__drag-hint" aria-hidden="true">
           Drag to rotate

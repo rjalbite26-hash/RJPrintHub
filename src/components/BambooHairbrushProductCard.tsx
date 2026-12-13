@@ -67,11 +67,11 @@ export function BambooHairbrushProductCard({
     <article className="keychain-product-card bamboo-hairbrush-product-card" aria-label="Custom bamboo hairbrush product card">
       <div className="keychain-product-card__preview-wrap bamboo-hairbrush-product-card__preview-wrap">
         {previewStatus === 'ready' ? (
-          <Suspense fallback={<ThreePreviewPlaceholder loading />}>
+          <Suspense fallback={<ThreePreviewPlaceholder loading imageSrc="/products/laser-engraving-hair-brush.jpg" />}>
             <InteractiveBambooHairbrush active={active} renderPreview={renderPreview} engraving={engraving} onDraggingChange={onDraggingChange} />
           </Suspense>
         ) : (
-          <ThreePreviewPlaceholder loading={previewStatus === 'loading'} error={previewStatus === 'error'} />
+          <ThreePreviewPlaceholder loading={previewStatus === 'loading'} error={previewStatus === 'error'} imageSrc="/products/laser-engraving-hair-brush.jpg" />
         )}
         <span className="mug-product-card__drag-hint" aria-hidden="true">Drag to rotate</span>
 

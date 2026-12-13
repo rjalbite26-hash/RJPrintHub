@@ -46,7 +46,7 @@ export function MugProductCard({ active, renderPreview, preloadPreview, onDraggi
     <article className="mug-product-card" aria-label="Quaff Mug - Customize product card">
       <div className="mug-product-card__preview-wrap">
         {previewStatus === 'ready' ? (
-          <Suspense fallback={<ThreePreviewPlaceholder loading />}>
+          <Suspense fallback={<ThreePreviewPlaceholder loading imageSrc="/products/mug-no-box.png" />}>
             <InteractiveMug
               active={active}
               renderPreview={renderPreview}
@@ -57,7 +57,7 @@ export function MugProductCard({ active, renderPreview, preloadPreview, onDraggi
             />
           </Suspense>
         ) : (
-          <ThreePreviewPlaceholder loading={previewStatus === 'loading'} error={previewStatus === 'error'} />
+          <ThreePreviewPlaceholder loading={previewStatus === 'loading'} error={previewStatus === 'error'} imageSrc="/products/mug-no-box.png" />
         )}
         <span className="mug-product-card__drag-hint" aria-hidden="true">
           Drag to rotate

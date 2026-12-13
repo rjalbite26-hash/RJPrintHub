@@ -47,7 +47,7 @@ export function AcrylicMagnetProductCard({ active, renderPreview, preloadPreview
     <article className="keychain-product-card acrylic-magnet-product-card" aria-label="Custom acrylic magnet product card">
       <div className="keychain-product-card__preview-wrap acrylic-magnet-product-card__preview-wrap">
         {previewStatus === 'ready' ? (
-          <Suspense fallback={<ThreePreviewPlaceholder loading />}>
+          <Suspense fallback={<ThreePreviewPlaceholder loading imageSrc="/services/refrigerator-magnets.jpg" />}>
             <InteractiveAcrylicMagnet
               active={active}
               renderPreview={renderPreview}
@@ -57,7 +57,7 @@ export function AcrylicMagnetProductCard({ active, renderPreview, preloadPreview
               onDraggingChange={onDraggingChange}
             />
           </Suspense>
-        ) : <ThreePreviewPlaceholder loading={previewStatus === 'loading'} error={previewStatus === 'error'} />}
+        ) : <ThreePreviewPlaceholder loading={previewStatus === 'loading'} error={previewStatus === 'error'} imageSrc="/services/refrigerator-magnets.jpg" />}
         <span className="mug-product-card__drag-hint" aria-hidden="true">
           Drag to rotate
         </span>

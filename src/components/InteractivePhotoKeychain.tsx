@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import * as THREE from 'three';
 import type { MugArtworkAdjustment } from './MugArtworkControls';
-import { getInitialPreviewPixelRatio, refinePreviewQualityWhenIdle } from './threePreviewPerformance';
+import { createPreviewRenderScheduler, disposePreviewRenderer, getInitialPreviewPixelRatio, getPreviewShadowMapSize, getPreviewTextureAnisotropy, shouldAntialiasPreview, shouldUseStaticPreview, type PreviewRenderScheduler } from './threePreviewPerformance';
 
 export interface KeychainPreviewCaptureRef {
   current: (() => string | undefined) | null;
@@ -218,7 +218,7 @@ function createEmptyInsertTexture(
   if (context) drawEmptyInsert(context, canvas.width, canvas.height, appearance, cornerRadiusRatio);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
+  texture.anisotropy = getPreviewTextureAnisotropy();
   return texture;
 }
 
@@ -243,7 +243,7 @@ function createInsertTexture(
       drawEmptyInsert(context, canvas.width, canvas.height, appearance, cornerRadiusRatio);
       const texture = new THREE.CanvasTexture(canvas);
       texture.colorSpace = THREE.SRGBColorSpace;
-      texture.anisotropy = 8;
+      texture.anisotropy = getPreviewTextureAnisotropy();
       resolve(texture);
       return;
     }
@@ -266,7 +266,7 @@ function createInsertTexture(
       context.restore();
       const texture = new THREE.CanvasTexture(canvas);
       texture.colorSpace = THREE.SRGBColorSpace;
-      texture.anisotropy = 8;
+      texture.anisotropy = getPreviewTextureAnisotropy();
       resolve(texture);
     };
     image.onerror = () => reject(new Error('Unable to read the uploaded keychain artwork.'));
@@ -275,7 +275,7 @@ function createInsertTexture(
 }
 
 function addClosedRing(radius: number, y: number, z: number, material: THREE.Material, group: THREE.Group) {
-  const geometry = new THREE.TorusGeometry(radius, 0.032, 12, 120);
+  const geometry = new THREE.TorusGeometry(radius, 0.032, 10, 80);
   const mesh = new THREE.Mesh(geometry, material);
   mesh.position.set(0, y, z);
   mesh.castShadow = true;
@@ -605,12 +605,12 @@ function createClearAcrylicKeychain() {
   jumpRing.castShadow = true;
   group.add(jumpRing);
 
-  const splitRingFront = new THREE.Mesh(new THREE.TorusGeometry(0.33, 0.022, 12, 120), hardwareMaterial);
+  const splitRingFront = new THREE.Mesh(new THREE.TorusGeometry(0.33, 0.022, 10, 80), hardwareMaterial);
   splitRingFront.position.set(0, CLEAR_RING_Y, 0.016);
   splitRingFront.castShadow = true;
   splitRingFront.receiveShadow = true;
   group.add(splitRingFront);
-  const splitRingBack = new THREE.Mesh(new THREE.TorusGeometry(0.305, 0.014, 10, 120), hardwareMaterial);
+  const splitRingBack = new THREE.Mesh(new THREE.TorusGeometry(0.305, 0.014, 8, 80), hardwareMaterial);
   splitRingBack.position.set(0, CLEAR_RING_Y - 0.008, -0.022);
   splitRingBack.castShadow = true;
   group.add(splitRingBack);
@@ -833,10 +833,9 @@ export function InteractivePhotoKeychain({
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const hasInitializedArtworkTextureRef = useRef(false);
   const targetRef = useRef({ ...INITIAL_ROTATION });
+  const invalidatePreviewRef = useRef<(() => void) | null>(null);
   const dragRef = useRef<KeychainDrag | null>(null);
-  const activeRef = useRef(active);
   const [isDragging, setIsDragging] = useState(false);
-  activeRef.current = active;
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -845,14 +844,17 @@ export function InteractivePhotoKeychain({
       stage.dataset.webgl = 'deferred';
       return;
     }
+    if (shouldUseStaticPreview()) {
+      stage.dataset.webgl = 'unavailable';
+      return;
+    }
 
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
         alpha: true,
-        antialias: true,
+        antialias: shouldAntialiasPreview(),
         powerPreference: 'high-performance',
-        preserveDrawingBuffer: true,
       });
     } catch {
       stage.dataset.webgl = 'unavailable';
@@ -891,7 +893,8 @@ export function InteractivePhotoKeychain({
     const keyLight = new THREE.DirectionalLight('#ffffff', 3.1);
     keyLight.position.set(-3.8, 5.2, 5.5);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(512, 512);
+    const shadowMapSize = getPreviewShadowMapSize();
+    keyLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
     keyLight.shadow.camera.left = -4;
     keyLight.shadow.camera.right = 4;
     keyLight.shadow.camera.top = 5;
@@ -925,8 +928,7 @@ export function InteractivePhotoKeychain({
       }
     };
 
-    let animationFrame = 0;
-    let hasRendered = false;
+    let scheduler: PreviewRenderScheduler | null = null;
     const resize = () => {
       const { width, height } = stage.getBoundingClientRect();
       if (!width || !height) return;
@@ -939,29 +941,28 @@ export function InteractivePhotoKeychain({
       camera.position.set(0.04, 0.57, 3.75);
       camera.lookAt(0.04, -0.19, 0);
       camera.updateProjectionMatrix();
+      scheduler?.invalidate();
     };
     resize();
     const resizeObserver = new ResizeObserver(resize);
     resizeObserver.observe(stage);
-    const cancelQualityRefinement = refinePreviewQualityWhenIdle(renderer, keyLight, 2.25, () => {
-      resize();
+    scheduler = createPreviewRenderScheduler(stage, () => {
+      const deltaX = targetRef.current.x - keychain.group.rotation.x;
+      const deltaY = targetRef.current.y - keychain.group.rotation.y;
+      keychain.group.rotation.x += deltaX * 0.18;
+      keychain.group.rotation.y += deltaY * 0.18;
+      if (Math.abs(deltaX) < 0.001) keychain.group.rotation.x = targetRef.current.x;
+      if (Math.abs(deltaY) < 0.001) keychain.group.rotation.y = targetRef.current.y;
       renderer.render(scene, camera);
+      return Math.abs(deltaX) >= 0.001 || Math.abs(deltaY) >= 0.001;
     });
-
-    const animate = () => {
-      animationFrame = window.requestAnimationFrame(animate);
-      if (activeRef.current || !hasRendered) {
-        keychain.group.rotation.x += (targetRef.current.x - keychain.group.rotation.x) * 0.12;
-        keychain.group.rotation.y += (targetRef.current.y - keychain.group.rotation.y) * 0.12;
-        renderer.render(scene, camera);
-        hasRendered = true;
-      }
-    };
-    animate();
+    invalidatePreviewRef.current = scheduler.invalidate;
+    scheduler.invalidate();
 
     return () => {
-      window.cancelAnimationFrame(animationFrame);
-      cancelQualityRefinement();
+      scheduler?.dispose();
+      scheduler = null;
+      invalidatePreviewRef.current = null;
       resizeObserver.disconnect();
       previewCaptureRef.current = null;
       rendererRef.current = null;
@@ -969,7 +970,7 @@ export function InteractivePhotoKeychain({
       disposeGroupResources(keychain.group);
       floor.geometry.dispose();
       (floor.material as THREE.Material).dispose();
-      renderer.dispose();
+      disposePreviewRenderer(renderer);
       renderer.domElement.remove();
     };
   }, [modelVariant, previewCaptureRef, renderPreview]);
@@ -1025,6 +1026,7 @@ export function InteractivePhotoKeychain({
         }
         previousFrontTexture?.dispose();
         if (previousBackTexture && previousBackTexture !== previousFrontTexture) previousBackTexture.dispose();
+        invalidatePreviewRef.current?.();
       })
       .catch(() => undefined);
 
@@ -1035,12 +1037,17 @@ export function InteractivePhotoKeychain({
     };
   }, [active, artwork, adjustment.horizontal, adjustment.vertical, adjustment.zoom, modelVariant, renderPreview]);
 
+  useEffect(() => {
+    invalidatePreviewRef.current?.();
+  }, [active]);
+
   const finishDrag = (pointerId: number, reset = false) => {
     if (dragRef.current?.pointerId !== pointerId) return;
     dragRef.current = null;
     setIsDragging(false);
     onDraggingChange(false);
     if (reset) targetRef.current = { ...INITIAL_ROTATION };
+    if (reset) invalidatePreviewRef.current?.();
   };
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -1075,6 +1082,7 @@ export function InteractivePhotoKeychain({
       -1.35,
       1.35,
     );
+    invalidatePreviewRef.current?.();
   };
 
   return (
@@ -1096,6 +1104,7 @@ export function InteractivePhotoKeychain({
         else if (event.key === 'Home' || event.key === 'Escape') targetRef.current = { ...INITIAL_ROTATION };
         else return;
         event.preventDefault();
+        invalidatePreviewRef.current?.();
       }}
       role="group"
       aria-label={modelVariant === 'flexible-sheet'
@@ -1110,6 +1119,12 @@ export function InteractivePhotoKeychain({
     >
       <div className="interactive-keychain__stage" ref={stageRef} />
       <div className="interactive-keychain__fallback" aria-hidden="true">
+        <img
+          src={modelVariant === 'flexible-sheet' || modelVariant === 'acrylic-magnet' ? '/services/refrigerator-magnets.jpg' : '/services/custom-keychains.jpg'}
+          alt=""
+          loading="lazy"
+          decoding="async"
+        />
         {modelVariant === 'flexible-sheet'
           ? '3D flexible magnetic sheet preview unavailable in this browser.'
           : modelVariant === 'acrylic-magnet'

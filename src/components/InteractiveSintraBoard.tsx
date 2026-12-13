@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import * as THREE from 'three';
 import type { MugArtworkAdjustment } from './MugArtworkControls';
-import { getInitialPreviewPixelRatio, refinePreviewQualityWhenIdle } from './threePreviewPerformance';
+import { createPreviewRenderScheduler, disposePreviewRenderer, getInitialPreviewPixelRatio, getPreviewShadowMapSize, getPreviewTextureAnisotropy, shouldAntialiasPreview, shouldUseStaticPreview, type PreviewRenderScheduler } from './threePreviewPerformance';
 
 export type BoardOrientation = 'portrait' | 'landscape';
 
@@ -36,7 +36,7 @@ const INITIAL_ROTATION = { x: -0.08, y: -0.16 };
 function textureFromCanvas(canvas: HTMLCanvasElement) {
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
+  texture.anisotropy = getPreviewTextureAnisotropy();
   return texture;
 }
 
@@ -394,10 +394,9 @@ export function InteractiveSintraBoard({
   const hasInitializedArtworkTextureRef = useRef(false);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const targetRef = useRef({ ...INITIAL_ROTATION });
+  const invalidatePreviewRef = useRef<(() => void) | null>(null);
   const dragRef = useRef<BoardDrag | null>(null);
-  const activeRef = useRef(active);
   const [isDragging, setIsDragging] = useState(false);
-  activeRef.current = active;
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -406,14 +405,17 @@ export function InteractiveSintraBoard({
       stage.dataset.webgl = 'deferred';
       return;
     }
+    if (shouldUseStaticPreview()) {
+      stage.dataset.webgl = 'unavailable';
+      return;
+    }
 
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
         alpha: true,
-        antialias: true,
+        antialias: shouldAntialiasPreview(),
         powerPreference: 'high-performance',
-        preserveDrawingBuffer: true,
       });
     } catch {
       stage.dataset.webgl = 'unavailable';
@@ -449,7 +451,8 @@ export function InteractiveSintraBoard({
     const keyLight = new THREE.DirectionalLight('#ffffff', 3.6);
     keyLight.position.set(-3.8, 5.3, 4.8);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(512, 512);
+    const shadowMapSize = getPreviewShadowMapSize();
+    keyLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
     keyLight.shadow.camera.left = -4;
     keyLight.shadow.camera.right = 4;
     keyLight.shadow.camera.top = 4;
@@ -480,8 +483,7 @@ export function InteractiveSintraBoard({
       }
     };
 
-    let animationFrame = 0;
-    let hasRendered = false;
+    let scheduler: PreviewRenderScheduler | null = null;
     const resize = () => {
       const { width, height } = stage.getBoundingClientRect();
       if (!width || !height) return;
@@ -506,31 +508,33 @@ export function InteractiveSintraBoard({
       board.group.scale.setScalar(displayScale);
       board.group.position.y = 0.03;
       floor.position.y = board.group.position.y - (board.height / 2 + 0.055) * displayScale;
+      scheduler?.invalidate();
     };
     resize();
     const resizeObserver = new ResizeObserver(resize);
     resizeObserver.observe(stage);
-    const cancelQualityRefinement = refinePreviewQualityWhenIdle(renderer, keyLight, 1.8, () => {
-      resize();
-      renderer.render(scene, camera);
-    });
-
-    const animate = (time: number) => {
-      animationFrame = window.requestAnimationFrame(animate);
-      if (activeRef.current || !hasRendered) {
-        board.group.rotation.x += (targetRef.current.x - board.group.rotation.x) * 0.12;
-        board.group.rotation.y += (targetRef.current.y - board.group.rotation.y) * 0.12;
+    scheduler = createPreviewRenderScheduler(stage, (time) => {
+      const deltaX = targetRef.current.x - board.group.rotation.x;
+      const deltaY = targetRef.current.y - board.group.rotation.y;
+      board.group.rotation.x += deltaX * 0.18;
+      board.group.rotation.y += deltaY * 0.18;
+      if (Math.abs(deltaX) < 0.001) board.group.rotation.x = targetRef.current.x;
+      if (Math.abs(deltaY) < 0.001) board.group.rotation.y = targetRef.current.y;
+      const animatingHologram = board.holoSurface.visible;
+      if (animatingHologram) {
         const timeUniform = board.holoMaterial.uniforms.uTime;
         if (timeUniform) timeUniform.value = time * 0.001;
-        renderer.render(scene, camera);
-        hasRendered = true;
       }
-    };
-    animate(0);
+      renderer.render(scene, camera);
+      return animatingHologram || Math.abs(deltaX) >= 0.001 || Math.abs(deltaY) >= 0.001;
+    });
+    invalidatePreviewRef.current = scheduler.invalidate;
+    scheduler.invalidate();
 
     return () => {
-      window.cancelAnimationFrame(animationFrame);
-      cancelQualityRefinement();
+      scheduler?.dispose();
+      scheduler = null;
+      invalidatePreviewRef.current = null;
       resizeObserver.disconnect();
       previewCaptureRef.current = null;
       rendererRef.current = null;
@@ -540,7 +544,7 @@ export function InteractiveSintraBoard({
       disposeBoardResources(board.group);
       floor.geometry.dispose();
       (floor.material as THREE.Material).dispose();
-      renderer.dispose();
+      disposePreviewRenderer(renderer);
       renderer.domElement.remove();
     };
   }, [orientation, previewCaptureRef, renderPreview]);
@@ -571,6 +575,7 @@ export function InteractiveSintraBoard({
         material.map = texture;
         material.needsUpdate = true;
         previousTexture?.dispose();
+        invalidatePreviewRef.current?.();
       })
       .catch(() => undefined);
 
@@ -587,7 +592,12 @@ export function InteractiveSintraBoard({
     if (surface) surface.visible = Boolean(artwork && holographic);
     const intensityUniform = material.uniforms.uIntensity;
     if (intensityUniform) intensityUniform.value = holographic && artwork ? holographicIntensity / 100 : 0;
+    invalidatePreviewRef.current?.();
   }, [artwork, holographic, holographicIntensity, orientation, renderPreview]);
+
+  useEffect(() => {
+    invalidatePreviewRef.current?.();
+  }, [active]);
 
   const finishDrag = (pointerId: number, reset = false) => {
     if (dragRef.current?.pointerId !== pointerId) return;
@@ -595,6 +605,7 @@ export function InteractiveSintraBoard({
     setIsDragging(false);
     onDraggingChange(false);
     if (reset) targetRef.current = { ...INITIAL_ROTATION };
+    if (reset) invalidatePreviewRef.current?.();
   };
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -629,6 +640,7 @@ export function InteractiveSintraBoard({
       -1.25,
       1.25,
     );
+    invalidatePreviewRef.current?.();
   };
 
   return (
@@ -650,6 +662,7 @@ export function InteractiveSintraBoard({
         else if (event.key === 'Home' || event.key === 'Escape') targetRef.current = { ...INITIAL_ROTATION };
         else return;
         event.preventDefault();
+        invalidatePreviewRef.current?.();
       }}
       role="group"
       aria-label={`Interactive 3D ${orientation} A4 Sintra board. Drag to rotate and view the printed front, white edge, and hardware back. Use arrow keys to rotate.`}
@@ -658,7 +671,8 @@ export function InteractiveSintraBoard({
     >
       <div className="interactive-board__stage" ref={stageRef} />
       <div className="interactive-board__fallback" aria-hidden="true">
-        3D board preview unavailable in this browser.
+        <img src="/products/sintra-board-a4-stand.jpg" alt="" loading="lazy" decoding="async" />
+        <span>3D board preview unavailable in this browser.</span>
       </div>
     </div>
   );

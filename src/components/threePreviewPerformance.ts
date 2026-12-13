@@ -1,50 +1,122 @@
-import type { DirectionalLight, WebGLRenderer } from 'three';
+import type { WebGLRenderer } from 'three';
 
-interface IdleWindow {
-  requestIdleCallback?: (
-    callback: (deadline: { didTimeout: boolean; timeRemaining: () => number }) => void,
-    options?: { timeout: number },
-  ) => number;
-  cancelIdleCallback?: (handle: number) => void;
+interface NavigatorWithDeviceHints extends Navigator {
+  deviceMemory?: number;
+  connection?: { saveData?: boolean };
 }
 
-/** Start with a lighter canvas resolution, then restore the preview's normal sharpness. */
+export interface PreviewRenderScheduler {
+  invalidate: () => void;
+  dispose: () => void;
+}
+
+/** Cap canvas resolution for small or resource-constrained devices. */
 export function getInitialPreviewPixelRatio(maxPixelRatio: number) {
-  const mobileCap = window.matchMedia('(max-width: 767px)').matches ? 1.2 : 1.5;
-  return Math.min(window.devicePixelRatio || 1, maxPixelRatio, mobileCap);
+  const nav = navigator as NavigatorWithDeviceHints;
+  const isMobile = window.matchMedia('(max-width: 767px)').matches;
+  const lowEnd = nav.connection?.saveData
+    || (nav.deviceMemory !== undefined && nav.deviceMemory <= 2)
+    || (nav.hardwareConcurrency !== undefined && nav.hardwareConcurrency <= 2);
+
+  const deviceCap = lowEnd ? 1 : isMobile ? 1.1 : 1.35;
+  return Math.min(window.devicePixelRatio || 1, maxPixelRatio, deviceCap);
 }
 
-export function refinePreviewQualityWhenIdle(
-  renderer: WebGLRenderer,
-  keyLight: DirectionalLight,
-  maxPixelRatio: number,
-  renderAtFullQuality: () => void,
-) {
-  const idleWindow = window as unknown as IdleWindow;
-  const pixelRatio = Math.min(window.devicePixelRatio || 1, maxPixelRatio);
-  let idleHandle: number | null = null;
-  let timeoutHandle: number | null = null;
-  let cancelled = false;
+/** Return a lower shadow map size on resource-constrained devices. */
+export function getPreviewShadowMapSize() {
+  const nav = navigator as NavigatorWithDeviceHints;
+  const lowEnd = nav.connection?.saveData
+    || (nav.deviceMemory !== undefined && nav.deviceMemory <= 2)
+    || (nav.hardwareConcurrency !== undefined && nav.hardwareConcurrency <= 2);
+  return lowEnd ? 256 : 512;
+}
 
-  const refine = () => {
-    if (cancelled) return;
-    renderer.setPixelRatio(pixelRatio);
-    keyLight.shadow.map?.dispose();
-    keyLight.shadow.map = null;
-    keyLight.shadow.mapSize.set(1024, 1024);
-    keyLight.shadow.needsUpdate = true;
-    renderAtFullQuality();
+export function shouldAntialiasPreview() {
+  const nav = navigator as NavigatorWithDeviceHints;
+  const lowEnd = nav.connection?.saveData
+    || (nav.deviceMemory !== undefined && nav.deviceMemory <= 2)
+    || (nav.hardwareConcurrency !== undefined && nav.hardwareConcurrency <= 2);
+  return !lowEnd;
+}
+
+export function getPreviewTextureAnisotropy() {
+  const nav = navigator as NavigatorWithDeviceHints;
+  const lowEnd = nav.connection?.saveData
+    || (nav.deviceMemory !== undefined && nav.deviceMemory <= 2)
+    || (nav.hardwareConcurrency !== undefined && nav.hardwareConcurrency <= 2);
+  return lowEnd ? 2 : 4;
+}
+
+/** Keep the image preview on devices that would struggle with WebGL or need data savings. */
+export function shouldUseStaticPreview() {
+  const nav = navigator as NavigatorWithDeviceHints;
+  const veryLowMemory = nav.deviceMemory !== undefined && nav.deviceMemory <= 1;
+  const constrainedDevice = nav.deviceMemory !== undefined
+    && nav.deviceMemory <= 2
+    && nav.hardwareConcurrency !== undefined
+    && nav.hardwareConcurrency <= 4;
+  return Boolean(nav.connection?.saveData || veryLowMemory || constrainedDevice);
+}
+
+/**
+ * Render only when something changes. Damped rotations and explicitly animated
+ * surfaces can request another frame by returning true from renderFrame.
+ * The loop is suspended when the stage leaves the viewport or the tab hides.
+ */
+export function createPreviewRenderScheduler(
+  stage: HTMLElement,
+  renderFrame: (time: number) => boolean,
+): PreviewRenderScheduler {
+  let frame: number | null = null;
+  let inViewport = true;
+  let disposed = false;
+  let pageVisible = document.visibilityState !== 'hidden';
+
+  const schedule = () => {
+    if (disposed || !inViewport || !pageVisible || frame !== null) return;
+    frame = window.requestAnimationFrame((time) => {
+      frame = null;
+      if (disposed || !inViewport || !pageVisible) return;
+      if (renderFrame(time)) schedule();
+    });
   };
 
-  if (idleWindow.requestIdleCallback) {
-    idleHandle = idleWindow.requestIdleCallback(refine, { timeout: 900 });
-  } else {
-    timeoutHandle = window.setTimeout(refine, 360);
-  }
+  const intersectionObserver = typeof IntersectionObserver === 'undefined'
+    ? null
+    : new IntersectionObserver(([entry]) => {
+      inViewport = Boolean(entry?.isIntersecting);
+      if (inViewport) schedule();
+      else if (frame !== null) {
+        window.cancelAnimationFrame(frame);
+        frame = null;
+      }
+    }, { rootMargin: '0px' });
+  intersectionObserver?.observe(stage);
 
-  return () => {
-    cancelled = true;
-    if (idleHandle !== null) idleWindow.cancelIdleCallback?.(idleHandle);
-    if (timeoutHandle !== null) window.clearTimeout(timeoutHandle);
+  const handleVisibilityChange = () => {
+    pageVisible = document.visibilityState !== 'hidden';
+    if (pageVisible) schedule();
+    else if (frame !== null) {
+      window.cancelAnimationFrame(frame);
+      frame = null;
+    }
   };
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+
+  return {
+    invalidate: schedule,
+    dispose: () => {
+      disposed = true;
+      intersectionObserver?.disconnect();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      frame = null;
+    },
+  };
+}
+
+/** Best-effort renderer cleanup used by preview teardown. */
+export function disposePreviewRenderer(renderer: WebGLRenderer) {
+  renderer.dispose();
+  renderer.forceContextLoss();
 }

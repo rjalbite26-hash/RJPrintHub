@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import * as THREE from 'three';
 import type { BambooHairbrushEngraving, BambooHairbrushPlacement } from './BambooHairbrushTypes';
-import { getInitialPreviewPixelRatio, refinePreviewQualityWhenIdle } from './threePreviewPerformance';
+import { createPreviewRenderScheduler, disposePreviewRenderer, getInitialPreviewPixelRatio, getPreviewShadowMapSize, getPreviewTextureAnisotropy, shouldAntialiasPreview, shouldUseStaticPreview, type PreviewRenderScheduler } from './threePreviewPerformance';
 
 interface InteractiveBambooHairbrushProps {
   active: boolean;
@@ -114,7 +114,7 @@ function createBambooTexture() {
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
+  texture.anisotropy = getPreviewTextureAnisotropy();
   return texture;
 }
 
@@ -190,7 +190,7 @@ function createEngravingTexture(engraving: BambooHairbrushEngraving) {
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
+  texture.anisotropy = getPreviewTextureAnisotropy();
   return texture;
 }
 
@@ -356,14 +356,14 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, o
   const engravingMeshesRef = useRef<EngravingMeshes | null>(null);
   const hasInitializedEngravingTextureRef = useRef(false);
   const targetRef = useRef({ ...INITIAL_ROTATION });
+  const invalidatePreviewRef = useRef<(() => void) | null>(null);
   const dragRef = useRef<BrushDrag | null>(null);
-  const activeRef = useRef(active);
   const [isDragging, setIsDragging] = useState(false);
-  activeRef.current = active;
 
   useEffect(() => {
     targetRef.current.y = engraving.placement === 'front-handle' ? INITIAL_ROTATION.y : Math.PI + INITIAL_ROTATION.y;
     targetRef.current.x = INITIAL_ROTATION.x;
+    invalidatePreviewRef.current?.();
   }, [engraving.placement]);
 
   useEffect(() => {
@@ -373,10 +373,14 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, o
       stage.dataset.webgl = 'deferred';
       return;
     }
+    if (shouldUseStaticPreview()) {
+      stage.dataset.webgl = 'unavailable';
+      return;
+    }
 
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'high-performance' });
+      renderer = new THREE.WebGLRenderer({ alpha: true, antialias: shouldAntialiasPreview(), powerPreference: 'high-performance' });
     } catch {
       stage.dataset.webgl = 'unavailable';
       return;
@@ -411,7 +415,8 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, o
     const keyLight = new THREE.DirectionalLight('#fff8e8', 3.05);
     keyLight.position.set(-3.8, 5.1, 5.2);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(512, 512);
+    const shadowMapSize = getPreviewShadowMapSize();
+    keyLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
     keyLight.shadow.camera.left = -4;
     keyLight.shadow.camera.right = 4;
     keyLight.shadow.camera.top = 5;
@@ -431,8 +436,7 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, o
     floor.receiveShadow = true;
     scene.add(floor);
 
-    let animationFrame = 0;
-    let hasRendered = false;
+    let scheduler: PreviewRenderScheduler | null = null;
     const resize = () => {
       const { width, height } = stage.getBoundingClientRect();
       if (!width || !height) return;
@@ -444,29 +448,28 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, o
       camera.position.set(0.04, 0.57, 3.75);
       camera.lookAt(0.04, isCompact ? -1.2 : -0.76, 0);
       camera.updateProjectionMatrix();
+      scheduler?.invalidate();
     };
     resize();
     const resizeObserver = new ResizeObserver(resize);
     resizeObserver.observe(stage);
-    const cancelQualityRefinement = refinePreviewQualityWhenIdle(renderer, keyLight, 2.25, () => {
-      resize();
+    scheduler = createPreviewRenderScheduler(stage, () => {
+      const deltaX = targetRef.current.x - model.group.rotation.x;
+      const deltaY = targetRef.current.y - model.group.rotation.y;
+      model.group.rotation.x += deltaX * 0.18;
+      model.group.rotation.y += deltaY * 0.18;
+      if (Math.abs(deltaX) < 0.001) model.group.rotation.x = targetRef.current.x;
+      if (Math.abs(deltaY) < 0.001) model.group.rotation.y = targetRef.current.y;
       renderer.render(scene, camera);
+      return Math.abs(deltaX) >= 0.001 || Math.abs(deltaY) >= 0.001;
     });
-
-    const animate = () => {
-      animationFrame = window.requestAnimationFrame(animate);
-      if (activeRef.current || !hasRendered) {
-        model.group.rotation.x += (targetRef.current.x - model.group.rotation.x) * 0.12;
-        model.group.rotation.y += (targetRef.current.y - model.group.rotation.y) * 0.12;
-        renderer.render(scene, camera);
-        hasRendered = true;
-      }
-    };
-    animate();
+    invalidatePreviewRef.current = scheduler.invalidate;
+    scheduler.invalidate();
 
     return () => {
-      window.cancelAnimationFrame(animationFrame);
-      cancelQualityRefinement();
+      scheduler?.dispose();
+      scheduler = null;
+      invalidatePreviewRef.current = null;
       resizeObserver.disconnect();
       rendererRef.current = null;
       engravingMaterialsRef.current = null;
@@ -474,7 +477,7 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, o
       disposeGroupResources(model.group);
       floor.geometry.dispose();
       (floor.material as THREE.Material).dispose();
-      renderer.dispose();
+      disposePreviewRenderer(renderer);
       renderer.domElement.remove();
     };
   }, [renderPreview]);
@@ -500,6 +503,7 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, o
     material.map = texture;
     material.needsUpdate = true;
     previousTexture?.dispose();
+    invalidatePreviewRef.current?.();
   }, [engraving, renderPreview]);
 
   const finishDrag = (pointerId: number) => {
@@ -537,6 +541,7 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, o
     const sensitivity = 0.008;
     targetRef.current.y = drag.startRotationY + (event.clientX - drag.startX) * sensitivity;
     targetRef.current.x = THREE.MathUtils.clamp(drag.startRotationX + (event.clientY - drag.startY) * sensitivity, -1.3, 1.3);
+    invalidatePreviewRef.current?.();
   };
 
   return (
@@ -563,6 +568,7 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, o
         }
         else return;
         event.preventDefault();
+        invalidatePreviewRef.current?.();
       }}
       role="group"
       aria-label="Interactive 3D bamboo hairbrush preview. Drag to rotate and inspect the bristled front and engraved wood back; use arrow keys to rotate."
@@ -570,7 +576,10 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, o
       tabIndex={active ? 0 : -1}
     >
       <div className="interactive-bamboo-brush__stage" ref={stageRef} />
-      <div className="interactive-bamboo-brush__fallback" aria-hidden="true">3D bamboo hairbrush preview unavailable in this browser.</div>
+      <div className="interactive-bamboo-brush__fallback" aria-hidden="true">
+        <img src="/products/laser-engraving-hair-brush.jpg" alt="" loading="lazy" decoding="async" />
+        <span>3D bamboo hairbrush preview unavailable in this browser.</span>
+      </div>
     </div>
   );
 }

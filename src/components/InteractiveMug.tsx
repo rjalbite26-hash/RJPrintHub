@@ -1,7 +1,7 @@
 import { useEffect, useRef, type PointerEvent } from 'react';
 import * as THREE from 'three';
 import type { MugArtworkAdjustment } from './MugArtworkControls';
-import { getInitialPreviewPixelRatio, refinePreviewQualityWhenIdle } from './threePreviewPerformance';
+import { createPreviewRenderScheduler, disposePreviewRenderer, getInitialPreviewPixelRatio, getPreviewShadowMapSize, getPreviewTextureAnisotropy, shouldAntialiasPreview, shouldUseStaticPreview, type PreviewRenderScheduler } from './threePreviewPerformance';
 
 export interface MugPreviewCaptureRef {
   current: (() => string | undefined) | null;
@@ -22,7 +22,7 @@ const PRINT_ARC = 5.0;
 const HANDLE_ANGLE = Math.PI / 2;
 const PRINT_START_ANGLE = HANDLE_ANGLE + (Math.PI * 2 - PRINT_ARC) / 2;
 const PRINT_HEIGHT = (8 / 9.5) * MUG_HEIGHT;
-const DEFAULT_MUG_ARTWORK = '/products/mug-default-artwork.png';
+const DEFAULT_MUG_ARTWORK = '/products/mug-default-artwork.webp';
 
 let defaultMugArtworkImagePromise: Promise<HTMLImageElement> | undefined;
 
@@ -40,6 +40,7 @@ function loadArtworkImage(source: string): Promise<HTMLImageElement> {
 function loadDefaultMugArtworkImage(): Promise<HTMLImageElement> {
   if (!defaultMugArtworkImagePromise) {
     defaultMugArtworkImagePromise = loadArtworkImage(DEFAULT_MUG_ARTWORK)
+      .catch(() => loadArtworkImage('/products/mug-default-artwork.png'))
       .then(async (image) => {
         if (typeof image.decode === 'function') await image.decode().catch(() => undefined);
         return image;
@@ -79,7 +80,7 @@ async function loadArtworkTexture(source: string, adjustment: MugArtworkAdjustme
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
+  texture.anisotropy = getPreviewTextureAnisotropy();
   return texture;
 }
 
@@ -150,7 +151,7 @@ function createMug() {
     new THREE.Vector2(0.59, -0.79),
     new THREE.Vector2(0, -0.8),
   ];
-  const bodyGeometry = new THREE.LatheGeometry(profile, 128);
+  const bodyGeometry = new THREE.LatheGeometry(profile, 96);
   const body = new THREE.Mesh(bodyGeometry, ceramic);
   body.castShadow = true;
   body.receiveShadow = true;
@@ -159,7 +160,7 @@ function createMug() {
 
   // The wrap ends meet in the handle gap, leaving the handle unprinted.
   const handleStartAngle = (Math.PI * 4) / 3;
-  const handleGeometry = new THREE.TorusGeometry(0.44, 0.075, 32, 88, handleStartAngle);
+  const handleGeometry = new THREE.TorusGeometry(0.44, 0.075, 24, 64, handleStartAngle);
   // Leave the inside-facing arc open so the handle stops at the mug wall.
   handleGeometry.rotateZ(handleStartAngle);
   const handle = new THREE.Mesh(handleGeometry, ceramic);
@@ -199,9 +200,8 @@ export function InteractiveMug({
   const printMaterialRef = useRef<THREE.MeshBasicMaterial | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const targetRef = useRef({ x: 0, y: 0 });
+  const invalidatePreviewRef = useRef<(() => void) | null>(null);
   const dragRef = useRef<MugDrag | null>(null);
-  const activeRef = useRef(active);
-  activeRef.current = active;
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -210,14 +210,17 @@ export function InteractiveMug({
       stage.dataset.webgl = 'deferred';
       return;
     }
+    if (shouldUseStaticPreview()) {
+      stage.dataset.webgl = 'unavailable';
+      return;
+    }
 
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
         alpha: true,
-        antialias: true,
+        antialias: shouldAntialiasPreview(),
         powerPreference: 'high-performance',
-        preserveDrawingBuffer: true,
       });
     } catch {
       stage.dataset.webgl = 'unavailable';
@@ -256,7 +259,8 @@ export function InteractiveMug({
     keyLight.position.set(-3.8, 5.3, 4.8);
     keyLight.castShadow = true;
     keyLight.shadow.radius = 5;
-    keyLight.shadow.mapSize.set(512, 512);
+    const shadowMapSize = getPreviewShadowMapSize();
+    keyLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
     keyLight.shadow.camera.left = -3;
     keyLight.shadow.camera.right = 3;
     keyLight.shadow.camera.top = 3;
@@ -284,8 +288,7 @@ export function InteractiveMug({
     floor.receiveShadow = true;
     scene.add(floor);
 
-    let animationFrame = 0;
-    let hasRendered = false;
+    let scheduler: PreviewRenderScheduler | null = null;
     const resize = () => {
       const { width, height } = stage.getBoundingClientRect();
       if (!width || !height) return;
@@ -296,32 +299,30 @@ export function InteractiveMug({
         : height * 0.6;
       camera.zoom = Math.min(1, previousFrameHeight / height);
       camera.updateProjectionMatrix();
+      scheduler?.invalidate();
     };
     resize();
     const resizeObserver = new ResizeObserver(resize);
     resizeObserver.observe(stage);
-    const cancelQualityRefinement = refinePreviewQualityWhenIdle(renderer, keyLight, 1.8, () => {
-      resize();
+    scheduler = createPreviewRenderScheduler(stage, () => {
+      const mug = mugRef.current;
+      if (!mug) return false;
+      const deltaX = targetRef.current.x - mug.rotation.x;
+      const deltaY = targetRef.current.y - mug.rotation.y;
+      mug.rotation.x += deltaX * 0.18;
+      mug.rotation.y += deltaY * 0.18;
+      if (Math.abs(deltaX) < 0.001) mug.rotation.x = targetRef.current.x;
+      if (Math.abs(deltaY) < 0.001) mug.rotation.y = targetRef.current.y;
       renderer.render(scene, camera);
+      return Math.abs(deltaX) >= 0.001 || Math.abs(deltaY) >= 0.001;
     });
-
-    const animate = () => {
-      animationFrame = window.requestAnimationFrame(animate);
-      if (activeRef.current || !hasRendered) {
-        const mug = mugRef.current;
-        if (mug) {
-          mug.rotation.x += (targetRef.current.x - mug.rotation.x) * 0.12;
-          mug.rotation.y += (targetRef.current.y - mug.rotation.y) * 0.12;
-        }
-        renderer.render(scene, camera);
-        hasRendered = true;
-      }
-    };
-    animate();
+    invalidatePreviewRef.current = scheduler.invalidate;
+    scheduler.invalidate();
 
     return () => {
-      window.cancelAnimationFrame(animationFrame);
-      cancelQualityRefinement();
+      scheduler?.dispose();
+      scheduler = null;
+      invalidatePreviewRef.current = null;
       resizeObserver.disconnect();
       if (previewCaptureRef.current) previewCaptureRef.current = null;
       rendererRef.current = null;
@@ -331,7 +332,7 @@ export function InteractiveMug({
       printMaterial.map?.dispose();
       floor.geometry.dispose();
       (floor.material as THREE.Material).dispose();
-      renderer.dispose();
+      disposePreviewRenderer(renderer);
       renderer.domElement.remove();
     };
   }, [previewCaptureRef, renderPreview]);
@@ -355,6 +356,7 @@ export function InteractiveMug({
         material.map = texture;
         material.needsUpdate = true;
         if (previousTexture) previousTexture.dispose();
+        invalidatePreviewRef.current?.();
       })
       .catch(() => undefined);
 
@@ -363,6 +365,10 @@ export function InteractiveMug({
       if (nextTexture && material.map !== nextTexture) nextTexture.dispose();
     };
   }, [active, artwork, adjustment.horizontal, adjustment.vertical, adjustment.zoom, renderPreview]);
+
+  useEffect(() => {
+    invalidatePreviewRef.current?.();
+  }, [active]);
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (!active || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
@@ -395,13 +401,17 @@ export function InteractiveMug({
       -0.82,
       0.82,
     );
+    invalidatePreviewRef.current?.();
   };
 
   const finishDrag = (pointerId: number, reset = false) => {
     if (dragRef.current?.pointerId !== pointerId) return;
     dragRef.current = null;
     onDraggingChange(false);
-    if (reset) targetRef.current = { x: 0, y: 0 };
+    if (reset) {
+      targetRef.current = { x: 0, y: 0 };
+      invalidatePreviewRef.current?.();
+    }
   };
 
   const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
@@ -430,6 +440,7 @@ export function InteractiveMug({
         else if (event.key === 'Home' || event.key === 'Escape') targetRef.current = { x: 0, y: 0 };
         else return;
         event.preventDefault();
+        invalidatePreviewRef.current?.();
       }}
       role="group"
       aria-label="Interactive 3D mug preview. Drag to rotate horizontally and vertically, or focus and use the arrow keys."
@@ -438,7 +449,8 @@ export function InteractiveMug({
     >
       <div className="interactive-mug__stage" ref={stageRef} />
       <div className="interactive-mug__fallback" aria-hidden="true">
-        3D preview unavailable in this browser.
+        <img src="/products/mug-no-box.png" alt="" loading="lazy" decoding="async" />
+        <span>3D preview unavailable in this browser.</span>
       </div>
     </div>
   );

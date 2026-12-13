@@ -1555,6 +1555,17 @@ export function createPublicRouter(store: BackendStore): Router {
   });
 
   router.post('/inquiries', async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const submissionKey = typeof body.submissionKey === 'string' ? body.submissionKey.trim() : '';
+    const idempotencyKey = req.get('Idempotency-Key')?.trim() ?? '';
+    if (idempotencyKey && (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey)
+      || submissionKey !== idempotencyKey
+    )) {
+      res.status(400).json({ error: 'The idempotency key must match this request’s submission key.' });
+      return;
+    }
+
     const ip = getClientIp(req);
     const limit = await enforceRateLimit(store, 'pub_inquiry_create', [ip], 8, 600);
     if (!limit.allowed) {
@@ -1563,8 +1574,6 @@ export function createPublicRouter(store: BackendStore): Router {
       return;
     }
 
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    const submissionKey = typeof body.submissionKey === 'string' ? body.submissionKey.trim() : '';
     if (submissionKey && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(submissionKey)) {
       res.status(400).json({ error: 'This request could not be safely retried. Refresh the page and try again.' });
       return;

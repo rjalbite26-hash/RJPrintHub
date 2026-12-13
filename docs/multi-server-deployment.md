@@ -36,7 +36,7 @@ flowchart LR
 
 The gateway gives each server an initial weighted-round-robin share, then adjusts effective weight using its observed response-time average. A slow or unavailable service loses share. A healthy response clears its cooldown. Health state is passive and updates from actual API traffic; the gateway does not ping idle free services to keep them warm. The backend `/health` endpoint checks the shared store and returns the service name and runtime instance ID without exposing customer totals.
 
-Only `GET`, `HEAD` and `OPTIONS` requests can fail over after a network error or a `5xx` response. The gateway sends every write once and never retries it. Inquiry creation already has a UUID submission key and a unique database index, but that does not make other writes safe to replay.
+`GET`, `HEAD` and `OPTIONS` requests can fail over after a network error or a `5xx` response. Inquiry creation can also fail over when the client supplies a UUID `Idempotency-Key` that matches the request body's `submissionKey`; Supabase's unique index ensures both backends return the same saved inquiry instead of creating duplicates. Other writes are sent once and are never retried.
 
 ## Current platform limits and cost
 

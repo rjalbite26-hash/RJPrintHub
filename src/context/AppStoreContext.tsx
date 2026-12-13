@@ -578,7 +578,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       }
       const res = await fetchWithTimeout(apiUrl('/api/inquiries'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(draft.submissionKey ? { 'Idempotency-Key': draft.submissionKey } : {}),
+        },
         credentials: 'include',
         body: JSON.stringify({
           customerName: draft.customerName,

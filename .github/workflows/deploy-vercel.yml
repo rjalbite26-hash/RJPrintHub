@@ -27,6 +27,7 @@ on:
       - "package-lock.json"
       - "vite.config.ts"
       - "vercel.json"
+      - ".github/workflows/deploy-vercel.yml"
   workflow_dispatch:
 
 permissions:

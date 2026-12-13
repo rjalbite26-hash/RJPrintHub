@@ -3,6 +3,10 @@
     "deploymentEnabled": false
   },
   "rewrites": [
+    {
+      "source": "/api/:gatewayPath*",
+      "destination": "/api/gateway?__rjhub_forwarded_api_path=:gatewayPath*"
+    },
     { "source": "/(.*)", "destination": "/index.html" }
   ],
   "regions": ["sin1"],

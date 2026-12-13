@@ -43,6 +43,23 @@ export async function runNodeGatewayHandler(
   const protocol = (Array.isArray(forwardedProtocol) ? forwardedProtocol[0] : forwardedProtocol)?.split(',')[0]?.trim()
     || 'https';
   const url = new URL(request.url ?? '/api', `${protocol}://${host}`);
+  // Vercel rewrites unmatched /api/* requests to this fixed function because
+  // filesystem catch-all function names are not consistently recognized by
+  // the current deployment. Carry the original route in a private query key.
+  const forwardedApiPath = url.searchParams.get('__rjhub_forwarded_api_path');
+  if (forwardedApiPath !== null) {
+    const normalizedPath = forwardedApiPath.replace(/^\/+/, '');
+    const pathSegments = normalizedPath.split('/');
+    if (!normalizedPath || pathSegments.some((segment) => segment === '.' || segment === '..') || normalizedPath.includes('\\')) {
+      response.statusCode = 400;
+      response.setHeader('Cache-Control', 'no-store');
+      response.setHeader('Content-Type', 'application/json; charset=utf-8');
+      response.end(JSON.stringify({ error: 'The API route is invalid.' }));
+      return;
+    }
+    url.pathname = `/api/${normalizedPath}`;
+    url.searchParams.delete('__rjhub_forwarded_api_path');
+  }
   const headers = incomingHeaders(request);
   const method = request.method ?? 'GET';
   const contentLength = Number(headers.get('content-length') ?? 0);

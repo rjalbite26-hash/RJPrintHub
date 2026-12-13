@@ -74,7 +74,10 @@ function customerProfilePayload(account: CustomerAccountRecord) {
   };
 }
 
-function publicServiceReviewPayload(review: ServiceReviewRecord) {
+function publicServiceReviewPayload(
+  review: ServiceReviewRecord,
+  likes: { likeCount: number; likedByViewer: boolean } = { likeCount: 0, likedByViewer: false },
+) {
   return {
     id: review.id,
     serviceId: review.serviceId,
@@ -85,6 +88,8 @@ function publicServiceReviewPayload(review: ServiceReviewRecord) {
     photoUrls: review.photoUrls,
     verifiedPurchase: true,
     createdAt: review.createdAt,
+    likeCount: likes.likeCount,
+    likedByViewer: likes.likedByViewer,
   };
 }
 
@@ -396,12 +401,62 @@ export function createPublicRouter(store: BackendStore): Router {
     const satisfactionRate = reviews.length
       ? Math.round((ratingTotal / (reviews.length * 5)) * 100)
       : null;
+    let reviewPayloads: ReturnType<typeof publicServiceReviewPayload>[] | undefined;
+    if (!summaryOnly) {
+      const customer = await getCustomerAccount(req, res, true);
+      const guestVoterId = cleanText(req.query.voterId);
+      const voterHash = customer
+        ? sha256Hex(`customer:${customer.id}`)
+        : /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(guestVoterId)
+          ? sha256Hex(`guest:${guestVoterId.toLowerCase()}`)
+          : null;
+      const likeSummaries = await store.getServiceReviewLikeSummaries(voterHash);
+      const likesByReviewId = new Map(likeSummaries.map((summary) => [summary.reviewId, summary]));
+      reviewPayloads = reviews.map((review) => {
+        const summary = likesByReviewId.get(review.id);
+        return publicServiceReviewPayload(review, summary ?? { likeCount: 0, likedByViewer: false });
+      });
+    }
     res.json({
       averageRating: reviews.length ? Math.round((ratingTotal / reviews.length) * 10) / 10 : null,
       reviewCount: reviews.length,
       satisfactionRate,
-      ...(summaryOnly ? {} : { reviews: reviews.map(publicServiceReviewPayload) }),
+      ...(reviewPayloads ? { reviews: reviewPayloads } : {}),
     });
+  });
+
+  router.put('/service-reviews/:id/like', async (req, res) => {
+    const reviewId = cleanText(req.params.id);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const guestVoterId = cleanText(body.voterId);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(reviewId)) {
+      res.status(400).json({ error: 'Choose a valid review.' });
+      return;
+    }
+    if (typeof body.liked !== 'boolean') {
+      res.status(400).json({ error: 'Choose whether you want to like this review.' });
+      return;
+    }
+    const customer = await getCustomerAccount(req, res, true);
+    if (!customer && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(guestVoterId)) {
+      res.status(400).json({ error: 'Refresh the page and try liking this review again.' });
+      return;
+    }
+    const voterHash = sha256Hex(customer ? `customer:${customer.id}` : `guest:${guestVoterId.toLowerCase()}`);
+    const ipLimit = await enforceRateLimit(store, 'pub_service_review_like_ip', [getClientIp(req)], 60, 600);
+    const voterLimit = await enforceRateLimit(store, 'pub_service_review_like_voter', [voterHash], 240, 3600);
+    if (!ipLimit.allowed || !voterLimit.allowed) {
+      const retryAfter = Math.max(ipLimit.allowed ? 0 : ipLimit.retryAfterSec, voterLimit.allowed ? 0 : voterLimit.retryAfterSec);
+      res.setHeader('Retry-After', String(retryAfter));
+      res.status(429).json({ error: 'Too many review likes in a short time. Please try again later.' });
+      return;
+    }
+    const summary = await store.setServiceReviewLike(reviewId, voterHash, body.liked);
+    if (!summary) {
+      res.status(404).json({ error: 'This review is no longer available.' });
+      return;
+    }
+    res.json({ likeCount: summary.likeCount, likedByViewer: summary.likedByViewer });
   });
 
   router.post('/service-reviews', async (req, res) => {

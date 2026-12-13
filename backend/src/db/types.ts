@@ -300,6 +300,12 @@ export interface ServiceReviewRecord {
   createdAt: string;
 }
 
+export interface ServiceReviewLikeSummary {
+  reviewId: string;
+  likeCount: number;
+  likedByViewer: boolean;
+}
+
 export interface BlogPhotoRecord {
   id: string;
   imageUrl: string;
@@ -514,6 +520,8 @@ export interface BackendStore {
     avatarUrl?: string;
   }): Promise<ReviewRecord>;
   listServiceReviews(serviceId?: string): Promise<ServiceReviewRecord[]>;
+  getServiceReviewLikeSummaries(voterHash: string | null): Promise<ServiceReviewLikeSummary[]>;
+  setServiceReviewLike(reviewId: string, voterHash: string, liked: boolean): Promise<ServiceReviewLikeSummary | null>;
   listCustomerServiceReviews(customerAccountId: string): Promise<ServiceReviewRecord[]>;
   getServiceReviewByInquiry(inquiryId: string): Promise<ServiceReviewRecord | null>;
   createServiceReview(input: Omit<ServiceReviewRecord, 'id' | 'createdAt'>): Promise<ServiceReviewRecord>;

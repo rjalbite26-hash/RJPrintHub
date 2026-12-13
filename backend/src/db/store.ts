@@ -25,6 +25,7 @@ import type {
   InquiryStatus,
   ReviewRecord,
   ServiceReviewRecord,
+  ServiceReviewLikeSummary,
   SecurityLogRecord,
   ServiceOrderFieldAnswerRecord,
   ServiceRecord,
@@ -385,6 +386,7 @@ interface LocalSnapshot {
   securityLogs: SecurityLogRecord[];
   reviews: ReviewRecord[];
   serviceReviews?: ServiceReviewRecord[];
+  serviceReviewLikes?: Array<{ reviewId: string; voterHash: string; createdAt: string }>;
   blogPhotos: BlogPhotoRecord[];
   blogPostOverrides?: BlogPostOverrideRecord[];
   rateLimits: Record<string, { count: number; resetAt: string }>;
@@ -413,6 +415,7 @@ const EMPTY_SNAPSHOT: LocalSnapshot = {
   securityLogs: [],
   reviews: [],
   serviceReviews: [],
+  serviceReviewLikes: [],
   blogPhotos: [],
   blogPostOverrides: [],
   rateLimits: {},
@@ -484,6 +487,7 @@ export class LocalFileStore implements BackendStore {
       try {
         const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as Partial<LocalSnapshot>;
         this.data = { ...structuredClone(EMPTY_SNAPSHOT), ...parsed };
+        this.data.serviceReviewLikes = Array.isArray(parsed.serviceReviewLikes) ? parsed.serviceReviewLikes : [];
         this.data.walkInOrders = Array.isArray(parsed.walkInOrders) ? parsed.walkInOrders : [];
         this.data.customerAccounts = this.data.customerAccounts.map((acc) => ({
           ...acc,
@@ -2166,6 +2170,34 @@ export class LocalFileStore implements BackendStore {
     return [...(this.data.serviceReviews ?? [])]
       .filter((review) => !serviceId || review.serviceId === serviceId)
       .sort((first, second) => Date.parse(second.createdAt) - Date.parse(first.createdAt));
+  }
+
+  async getServiceReviewLikeSummaries(voterHash: string | null): Promise<ServiceReviewLikeSummary[]> {
+    const counts = new Map<string, number>();
+    const liked = new Set<string>();
+    for (const entry of this.data.serviceReviewLikes ?? []) {
+      counts.set(entry.reviewId, (counts.get(entry.reviewId) ?? 0) + 1);
+      if (voterHash && entry.voterHash === voterHash) liked.add(entry.reviewId);
+    }
+    return (this.data.serviceReviews ?? []).map((review) => ({
+      reviewId: review.id,
+      likeCount: counts.get(review.id) ?? 0,
+      likedByViewer: liked.has(review.id),
+    }));
+  }
+
+  async setServiceReviewLike(reviewId: string, voterHash: string, liked: boolean): Promise<ServiceReviewLikeSummary | null> {
+    if (!(this.data.serviceReviews ?? []).some((review) => review.id === reviewId)) return null;
+    const likes = this.data.serviceReviewLikes ?? (this.data.serviceReviewLikes = []);
+    const existingIndex = likes.findIndex((entry) => entry.reviewId === reviewId && entry.voterHash === voterHash);
+    if (liked && existingIndex < 0) likes.push({ reviewId, voterHash, createdAt: new Date().toISOString() });
+    if (!liked && existingIndex >= 0) likes.splice(existingIndex, 1);
+    this.persist();
+    return {
+      reviewId,
+      likeCount: likes.filter((entry) => entry.reviewId === reviewId).length,
+      likedByViewer: liked,
+    };
   }
 
   async listCustomerServiceReviews(customerAccountId: string): Promise<ServiceReviewRecord[]> {
@@ -4838,6 +4870,34 @@ export class SupabaseStore implements BackendStore {
       : await baseQuery.order('created_at', { ascending: false });
     if (error) throw new Error('Unable to load service reviews.');
     return this.attachServiceReviewAuthors((data ?? []).map((row) => mapServiceReviewRow(row)));
+  }
+
+  async getServiceReviewLikeSummaries(voterHash: string | null): Promise<ServiceReviewLikeSummary[]> {
+    const { data, error } = await this.db.rpc('get_service_review_like_summaries', {
+      p_voter_hash: voterHash,
+    });
+    if (error) throw new Error(error.message || 'Unable to load review likes.');
+    return (data ?? []).map((row: Record<string, unknown>) => ({
+      reviewId: String(row.review_id),
+      likeCount: Number(row.like_count ?? 0),
+      likedByViewer: row.liked_by_viewer === true,
+    }));
+  }
+
+  async setServiceReviewLike(reviewId: string, voterHash: string, liked: boolean): Promise<ServiceReviewLikeSummary | null> {
+    const { data, error } = await this.db.rpc('set_service_review_like', {
+      p_review_id: reviewId,
+      p_voter_hash: voterHash,
+      p_liked: liked,
+    });
+    if (error) throw new Error(error.message || 'Unable to save your review like.');
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row) return null;
+    return {
+      reviewId,
+      likeCount: Number(row.like_count ?? 0),
+      likedByViewer: row.liked_by_viewer === true,
+    };
   }
 
   private async attachServiceReviewAuthors(reviews: ServiceReviewRecord[]): Promise<ServiceReviewRecord[]> {

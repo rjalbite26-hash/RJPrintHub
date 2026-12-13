@@ -4,6 +4,7 @@ import { DuotoneHeartIcon } from '../../components/DuotoneIcons';
 import { FilterTabs, type FilterTabItem } from '../../components/FilterTabs';
 import { ScrollReveal } from '../../components/ScrollReveal';
 import { ServiceCatalogCard } from '../../components/ServiceCatalogCard';
+import { ReviewSlider } from '../../components/ReviewSlider';
 import { useAppStore } from '../../context/AppStoreContext';
 import { useLanguage } from '../../context/LanguageContext';
 import type { ServiceCategory } from '../../types/domain';
@@ -251,6 +252,7 @@ export function ServicesPage() {
           )}
         </div>
       </section>
+      <ReviewSlider variant="homepage" />
     </main>
   );
 }

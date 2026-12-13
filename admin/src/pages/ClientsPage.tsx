@@ -3,9 +3,9 @@ import { Download, Eye, FileSpreadsheet, FileText, LockKeyhole, Pencil, Search, 
 import { AdminModal } from '../components/AdminModal';
 import { WalkInOrdersPanel } from '../components/WalkInOrdersPanel';
 import { apiRequest, getCachedApiResponse, SERVICE_NAMES } from '../lib/api';
-import { exportCustomerRecordsToExcel, exportCustomerRecordsToPdf, type CustomerRecordExportOrderItem, type CustomerRecordExportRow } from '../lib/customerRecordExports';
+import { exportCustomerRecordsToExcel, exportCustomerRecordsToPdf, type CustomerRecordExcelRow, type CustomerRecordExportRow } from '../lib/customerRecordExports';
 import { startVisiblePolling } from '../lib/visiblePolling';
-import type { ClientDetailProfile, ClientItem, InquiryItem } from '../types';
+import type { ClientDetailProfile, ClientItem, InquiryItem, WalkInOrderItem } from '../types';
 
 function formatRecordDate(value?: string | null): string {
   if (!value) return 'Date unavailable';
@@ -57,6 +57,17 @@ function formatDateInput(value: string): string {
   return new Date(year!, month! - 1, day!, 12).toLocaleDateString('en-PH', { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
+function formatExportOrderDate(value?: string | null): string {
+  if (!value) return '—';
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  const date = match
+    ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+    : new Date(value);
+  return Number.isNaN(date.getTime())
+    ? '—'
+    : date.toLocaleDateString('en-PH', { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
 async function fetchAllMatchingCustomerRecords(searchValue: string): Promise<ClientItem[]> {
   // Keep export requests at the same page size as the visible records table.
   // The backend enriches each page, so asking for 100 at once can time out on
@@ -82,14 +93,14 @@ async function fetchAllMatchingCustomerRecords(searchValue: string): Promise<Cli
   return clients;
 }
 
-async function fetchCustomerExportOrderItems(clients: ClientItem[]): Promise<Map<string, CustomerRecordExportOrderItem[]>> {
-  const itemsByClient = new Map<string, CustomerRecordExportOrderItem[]>();
+async function fetchCustomerExportRows(clients: ClientItem[]): Promise<CustomerRecordExcelRow[]> {
+  const rows: CustomerRecordExcelRow[] = [];
   const batchSize = 6;
   for (let start = 0; start < clients.length; start += batchSize) {
     const batch = clients.slice(start, start + batchSize);
     const details = await Promise.all(batch.map(async (client) => ({
       client,
-      detail: await apiRequest<{ client: ClientItem; inquiries: InquiryItem[]; profile?: ClientDetailProfile }>(
+      detail: await apiRequest<{ client: ClientItem; inquiries: InquiryItem[] }>(
         `/api/admin/clients/${encodeURIComponent(client.id)}`,
         { timeoutMs: 45_000 },
       ),
@@ -99,42 +110,21 @@ async function fetchCustomerExportOrderItems(clients: ClientItem[]): Promise<Map
       const completedInquiries = detail.inquiries.filter((inquiry) =>
         inquiry.serviceId !== 'General Inquiry' && (inquiry.status === 'Completed' || Boolean(inquiry.completedAt)),
       );
-      const profile = detail.profile;
-      const customerEmail = profile?.email || completedInquiries.find((inquiry) => inquiry.customerEmail)?.customerEmail || '—';
-      const customerPhone = profile?.phoneNumber || completedInquiries.find((inquiry) => inquiry.customerPhoneNumber)?.customerPhoneNumber || '—';
-      const customerAddress = profile?.addresses?.length
-        ? profile.addresses.map(({ label, address }) => label ? `${label}: ${address}` : address).join('; ')
-        : '—';
-      const completedItems: CustomerRecordExportOrderItem[] = completedInquiries.map((inquiry) => {
+      const completedItems: CustomerRecordExcelRow[] = completedInquiries.map((inquiry) => {
         const serviceName = SERVICE_NAMES[inquiry.serviceId] || inquiry.serviceId;
-        const recordedItem = inquiry.orderItem?.trim();
-        const selectedChoices = Object.values(inquiry.orderFieldAnswers ?? {})
-          .flat()
-          .filter((answer) => answer.value.trim())
-          .map((answer) => `${answer.label}: ${answer.value}`);
-        const serviceItem = [
-          serviceName,
-          recordedItem && recordedItem !== serviceName ? recordedItem : '',
-          ...selectedChoices,
-        ].filter(Boolean).join(' — ');
         const quantity = typeof inquiry.quantity === 'number' && Number.isFinite(inquiry.quantity) && inquiry.quantity > 0
           ? inquiry.quantity
           : 1;
-        const lineTotal = typeof inquiry.totalPrice === 'number' && Number.isFinite(inquiry.totalPrice) && inquiry.totalPrice >= 0
+        const total = typeof inquiry.totalPrice === 'number' && Number.isFinite(inquiry.totalPrice) && inquiry.totalPrice >= 0
           ? inquiry.totalPrice
           : null;
         return {
-          customerName: detail.client.fullName || client.fullName,
-          customerContact: detail.client.contactInfo || client.contactInfo || '—',
-          customerEmail,
-          customerPhone,
-          customerAddress,
-          orderId: inquiry.referenceCode || inquiry.id,
-          orderDate: formatRecordDate(inquiry.submittedAt),
-          serviceItem,
+          name: detail.client.fullName || client.fullName,
+          orderItem: serviceName,
           quantity,
-          pricePerItem: lineTotal === null ? null : lineTotal / quantity,
-          lineTotal,
+          total,
+          orderDate: formatExportOrderDate(inquiry.submittedAt),
+          status: inquiry.status === 'Answered' ? 'In Progress' : inquiry.status,
         };
       });
 
@@ -144,24 +134,35 @@ async function fetchCustomerExportOrderItems(clients: ClientItem[]): Promise<Map
           ? detail.client.totalPrice
           : null;
         completedItems.push({
-          customerName: detail.client.fullName || client.fullName,
-          customerContact: detail.client.contactInfo || client.contactInfo || '—',
-          customerEmail,
-          customerPhone,
-          customerAddress,
-          orderId: detail.client.referenceCode || '—',
-          orderDate: formatRecordDate(detail.client.orderDate || detail.client.statusUpdatedAt || detail.client.createdAt),
-          serviceItem: detail.client.orderItem || '—',
+          name: detail.client.fullName || client.fullName,
+          orderItem: (detail.client.orderItem || '—').split(/\s+[—–|•]\s+/)[0]!.trim() || '—',
           quantity,
-          pricePerItem: lineTotal === null ? null : lineTotal / quantity,
-          lineTotal,
+          total: lineTotal,
+          orderDate: formatExportOrderDate(detail.client.orderDate || detail.client.statusUpdatedAt || detail.client.createdAt),
+          status: 'Completed',
         });
       }
 
-      itemsByClient.set(client.id, completedItems);
+      rows.push(...completedItems);
     }
   }
-  return itemsByClient;
+  return rows;
+}
+
+async function fetchAllMatchingWalkInOrders(searchValue: string): Promise<WalkInOrderItem[]> {
+  const pageSize = 100;
+  const orders: WalkInOrderItem[] = [];
+  let total = 0;
+  let page = 1;
+  do {
+    const query = new URLSearchParams({ search: searchValue.trim(), page: String(page), pageSize: String(pageSize) });
+    const result = await apiRequest<{ orders: WalkInOrderItem[]; total: number }>(`/api/admin/walk-in-orders?${query.toString()}`, { timeoutMs: 45_000 });
+    orders.push(...result.orders);
+    total = result.total;
+    page += 1;
+    if (result.orders.length === 0) break;
+  } while (orders.length < total);
+  return orders;
 }
 
 export function ClientsPage() {
@@ -385,6 +386,53 @@ export function ClientsPage() {
 
     setExportingRecords(true);
     try {
+      const searchNote = search.trim() ? `Search: ${search.trim().slice(0, 80)}` : 'Search: all customers';
+      const dateNote = exportAllRecords
+        ? 'Date added: all dates'
+        : `Date added: ${formatDateInput(exportStartDate)} to ${formatDateInput(exportEndDate)}`;
+      const subtitle = `${dateNote} | ${searchNote}`;
+      const today = localDateKey(new Date()) || 'today';
+      const dateRange = exportAllRecords ? 'all-dates' : `${exportStartDate}_to_${exportEndDate}`;
+      const fileName = `customer-records_${dateRange}_${today}.${exportFormat === 'excel' ? 'xlsx' : 'pdf'}`;
+
+      if (exportFormat === 'excel') {
+        const [matchingClients, matchingWalkIns] = await Promise.all([
+          fetchAllMatchingCustomerRecords(search),
+          fetchAllMatchingWalkInOrders(search),
+        ]);
+        const filteredClients = exportAllRecords
+          ? matchingClients
+          : matchingClients.filter((client) => {
+              const addedDate = localDateKey(client.createdAt);
+              return addedDate && addedDate >= exportStartDate && addedDate <= exportEndDate;
+            });
+        const filteredWalkIns = exportAllRecords
+          ? matchingWalkIns
+          : matchingWalkIns.filter((order) => {
+              const addedDate = localDateKey(order.createdAt);
+              return addedDate && addedDate >= exportStartDate && addedDate <= exportEndDate;
+            });
+        const onlineRows = await fetchCustomerExportRows(filteredClients);
+        const walkInRows: CustomerRecordExcelRow[] = filteredWalkIns.map((order) => ({
+          name: order.customerName,
+          orderItem: order.productService,
+          quantity: order.quantity,
+          total: order.totalAmount,
+          orderDate: formatExportOrderDate(order.orderDate),
+          status: order.completionStatus,
+        }));
+        const rows = [...onlineRows, ...walkInRows];
+        if (rows.length === 0) {
+          setExportError('No customer records match the current search and date range.');
+          return;
+        }
+
+        exportCustomerRecordsToExcel(rows, subtitle, fileName);
+        setExportDialogOpen(false);
+        setNotice(`Exported ${rows.length} customer ${rows.length === 1 ? 'record' : 'records'} to Excel.`);
+        return;
+      }
+
       const matchingClients = await fetchAllMatchingCustomerRecords(search);
       const filteredClients = exportAllRecords
         ? matchingClients
@@ -397,7 +445,7 @@ export function ClientsPage() {
         return;
       }
 
-      let rows: CustomerRecordExportRow[] = filteredClients.map((client) => ({
+      const rows: CustomerRecordExportRow[] = filteredClients.map((client) => ({
         name: client.fullName,
         contact: client.contactInfo || '—',
         completedOrders: client.completedOrderCount ?? 1,
@@ -408,27 +456,11 @@ export function ClientsPage() {
             : 'Date unavailable',
         dateAdded: formatRecordDate(client.createdAt),
       }));
-      if (exportFormat === 'excel') {
-        const orderItemsByClient = await fetchCustomerExportOrderItems(filteredClients);
-        rows = rows.map((row, index) => ({
-          ...row,
-          orderItems: orderItemsByClient.get(filteredClients[index]!.id) ?? [],
-        }));
-      }
-      const searchNote = search.trim() ? `Search: ${search.trim().slice(0, 80)}` : 'Search: all customers';
-      const dateNote = exportAllRecords
-        ? 'Date added: all dates'
-        : `Date added: ${formatDateInput(exportStartDate)} to ${formatDateInput(exportEndDate)}`;
-      const subtitle = `${dateNote} | ${searchNote}`;
-      const today = localDateKey(new Date()) || 'today';
-      const dateRange = exportAllRecords ? 'all-dates' : `${exportStartDate}_to_${exportEndDate}`;
-      const fileName = `customer-records_${dateRange}_${today}.${exportFormat === 'excel' ? 'xlsx' : 'pdf'}`;
 
-      if (exportFormat === 'excel') exportCustomerRecordsToExcel(rows, subtitle, fileName);
-      else exportCustomerRecordsToPdf(rows, subtitle, fileName);
+      exportCustomerRecordsToPdf(rows, subtitle, fileName);
 
       setExportDialogOpen(false);
-      setNotice(`Exported ${rows.length} customer ${rows.length === 1 ? 'record' : 'records'} to ${exportFormat === 'excel' ? 'Excel' : 'PDF'}.`);
+      setNotice(`Exported ${rows.length} customer ${rows.length === 1 ? 'record' : 'records'} to PDF.`);
     } catch (err) {
       setExportError(err instanceof Error ? err.message : 'Unable to export customer records. Please try again.');
     } finally {

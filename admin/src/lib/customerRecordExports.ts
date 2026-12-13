@@ -1,15 +1,10 @@
-export type CustomerRecordExportOrderItem = {
-  customerName: string;
-  customerContact: string;
-  customerEmail: string;
-  customerPhone: string;
-  customerAddress: string;
-  orderId: string;
-  orderDate: string;
-  serviceItem: string;
+export type CustomerRecordExcelRow = {
+  name: string;
+  orderItem: string;
   quantity: number;
-  pricePerItem: number | null;
-  lineTotal: number | null;
+  total: number | null;
+  orderDate: string;
+  status: string;
 };
 
 export type CustomerRecordExportRow = {
@@ -18,7 +13,6 @@ export type CustomerRecordExportRow = {
   completedOrders: number;
   latestCompletion: string;
   dateAdded: string;
-  orderItems?: CustomerRecordExportOrderItem[];
 };
 
 function xmlEscape(value: string): string {
@@ -42,90 +36,68 @@ function numberCell(reference: string, value: number, style?: number): string {
   return `<c r="${reference}"${styleAttribute}><v>${Number.isFinite(value) ? Math.max(0, value) : 0}</v></c>`;
 }
 
-function makeWorksheet(rows: CustomerRecordExportRow[], subtitle: string): string {
-  const columns = ['Name', 'Contact', 'Completed orders', 'Latest completion', 'Date added'];
-  const headerCells = columns.map((value, index) => inlineStringCell(`${String.fromCharCode(65 + index)}3`, value, 2)).join('');
+function formattedCurrency(value: number): string {
+  return `₱${value.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function wrappedLineCount(value: string, width: number): number {
+  return value.split(/\r?\n/).reduce((count, line) => count + Math.max(1, Math.ceil(line.length / Math.max(1, width - 2))), 0);
+}
+
+function makeWorksheet(rows: CustomerRecordExcelRow[], subtitle: string): string {
+  const columns = ['Name', 'Order Item', 'Quantity', 'Total', 'Order Date', 'Status'];
+  const valueForColumn = (row: CustomerRecordExcelRow, index: number): string => [
+    row.name,
+    row.orderItem,
+    String(row.quantity),
+    row.total === null ? '' : formattedCurrency(row.total),
+    row.orderDate,
+    row.status,
+  ][index] ?? '';
+  const columnWidths = [
+    { min: 16, max: 34 },
+    { min: 18, max: 46 },
+    { min: 10, max: 14 },
+    { min: 14, max: 20 },
+    { min: 15, max: 20 },
+    { min: 14, max: 20 },
+  ].map(({ min, max }, index) => {
+    const longestValue = rows.reduce((length, row) => Math.max(length, valueForColumn(row, index).length), columns[index]!.length);
+    return Math.min(max, Math.max(min, longestValue + 2));
+  });
+  const columnName = (index: number) => String.fromCharCode(65 + index);
+  const headerCells = columns.map((value, index) => inlineStringCell(`${columnName(index)}3`, value, 2)).join('');
   const bodyRows = rows.map((row, index) => {
     const rowNumber = index + 4;
-    return `<row r="${rowNumber}">${[
+    const cells = [
       inlineStringCell(`A${rowNumber}`, row.name, 4),
-      inlineStringCell(`B${rowNumber}`, row.contact, 4),
-      numberCell(`C${rowNumber}`, row.completedOrders, 4),
-      inlineStringCell(`D${rowNumber}`, row.latestCompletion, 4),
-      inlineStringCell(`E${rowNumber}`, row.dateAdded, 4),
-    ].join('')}</row>`;
+      inlineStringCell(`B${rowNumber}`, row.orderItem, 4),
+      numberCell(`C${rowNumber}`, row.quantity, 4),
+      row.total === null ? `<c r="D${rowNumber}" s="5"/>` : numberCell(`D${rowNumber}`, row.total, 5),
+      inlineStringCell(`E${rowNumber}`, row.orderDate, 4),
+      inlineStringCell(`F${rowNumber}`, row.status, 4),
+    ];
+    const values = columns.map((_, columnIndex) => valueForColumn(row, columnIndex));
+    const lineCount = Math.max(...values.map((value, columnIndex) => wrappedLineCount(value, columnWidths[columnIndex]!)));
+    const height = Math.min(120, Math.max(22, 15 * lineCount + 6));
+    return `<row r="${rowNumber}" ht="${height}" customHeight="1">${cells.join('')}</row>`;
   }).join('');
   const lastRow = Math.max(3, rows.length + 3);
+  const cols = columnWidths.map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" bestFit="1" customWidth="1"/>`).join('');
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane ySplit="3" topLeftCell="A4" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
   <sheetFormatPr defaultRowHeight="20"/>
-  <cols><col min="1" max="1" width="30" customWidth="1"/><col min="2" max="2" width="32" customWidth="1"/><col min="3" max="3" width="20" customWidth="1"/><col min="4" max="5" width="22" customWidth="1"/></cols>
+  <cols>${cols}</cols>
   <sheetData>
     <row r="1" ht="30" customHeight="1">${inlineStringCell('A1', 'Customer Records', 1)}</row>
     <row r="2" ht="22" customHeight="1">${inlineStringCell('A2', subtitle, 3)}</row>
-    <row r="3" ht="24" customHeight="1">${headerCells}</row>
+    <row r="3" ht="27" customHeight="1">${headerCells}</row>
     ${bodyRows}
   </sheetData>
-  <autoFilter ref="A3:E${lastRow}"/>
-  <mergeCells count="2"><mergeCell ref="A1:E1"/><mergeCell ref="A2:E2"/></mergeCells>
-  <pageMargins left="0.3" right="0.3" top="0.5" bottom="0.5" header="0.2" footer="0.2"/>
-</worksheet>`;
-}
-
-function makeOrderItemsWorksheet(rows: CustomerRecordExportRow[]): string {
-  const orderItems = rows.flatMap((row) => row.orderItems ?? []);
-  const columns = [
-    'Customer', 'Contact', 'Email', 'Phone', 'Address', 'Order ID', 'Order date',
-    'Service/item', 'Quantity', 'Price per item (PHP)', 'Line total (PHP)',
-  ];
-  const headerCells = columns.map((value, index) => inlineStringCell(`${String.fromCharCode(65 + index)}3`, value, 2)).join('');
-  const bodyRows = orderItems.map((item, index) => {
-    const rowNumber = index + 4;
-    const unitPrice = item.pricePerItem === null ? inlineStringCell(`J${rowNumber}`, 'Unavailable', 4) : numberCell(`J${rowNumber}`, item.pricePerItem, 5);
-    const lineTotal = item.lineTotal === null ? inlineStringCell(`K${rowNumber}`, 'Unavailable', 4) : numberCell(`K${rowNumber}`, item.lineTotal, 5);
-    return `<row r="${rowNumber}">${[
-      inlineStringCell(`A${rowNumber}`, item.customerName, 4),
-      inlineStringCell(`B${rowNumber}`, item.customerContact, 4),
-      inlineStringCell(`C${rowNumber}`, item.customerEmail, 4),
-      inlineStringCell(`D${rowNumber}`, item.customerPhone, 4),
-      inlineStringCell(`E${rowNumber}`, item.customerAddress, 4),
-      inlineStringCell(`F${rowNumber}`, item.orderId, 4),
-      inlineStringCell(`G${rowNumber}`, item.orderDate, 4),
-      inlineStringCell(`H${rowNumber}`, item.serviceItem, 4),
-      numberCell(`I${rowNumber}`, item.quantity, 4),
-      unitPrice,
-      lineTotal,
-    ].join('')}</row>`;
-  }).join('');
-  const emptyRow = orderItems.length === 0
-    ? `<row r="4">${inlineStringCell('A4', 'No completed order items were found.', 4)}</row>`
-    : '';
-  const totalRow = Math.max(5, orderItems.length + 4);
-  const totalQuantity = orderItems.reduce((sum, item) => sum + Math.max(0, item.quantity), 0);
-  const totalAmount = orderItems.reduce((sum, item) => sum + (item.lineTotal ?? 0), 0);
-  const hasMissingAmounts = orderItems.some((item) => item.lineTotal === null);
-  const amountLabel = hasMissingAmounts ? 'Total amount (recorded saved prices)' : 'Total amount';
-  const note = hasMissingAmounts
-    ? 'Totals use prices saved with each order. Items without a recorded saved price are excluded from the amount total.'
-    : 'Prices and line totals are taken from each order when it was saved.';
-  const lastRow = Math.max(4, orderItems.length + 3);
-
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane ySplit="3" topLeftCell="A4" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
-  <sheetFormatPr defaultRowHeight="20"/>
-  <cols><col min="1" max="1" width="25" customWidth="1"/><col min="2" max="4" width="24" customWidth="1"/><col min="5" max="5" width="38" customWidth="1"/><col min="6" max="7" width="19" customWidth="1"/><col min="8" max="8" width="44" customWidth="1"/><col min="9" max="9" width="12" customWidth="1"/><col min="10" max="11" width="23" customWidth="1"/></cols>
-  <sheetData>
-    <row r="1" ht="30" customHeight="1">${inlineStringCell('A1', 'Completed Order Items', 1)}</row>
-    <row r="2" ht="22" customHeight="1">${inlineStringCell('A2', note, 3)}</row>
-    <row r="3" ht="30" customHeight="1">${headerCells}</row>
-    ${bodyRows || emptyRow}
-    <row r="${totalRow}" ht="24" customHeight="1">${inlineStringCell(`H${totalRow}`, 'Total quantity', 4)}${numberCell(`I${totalRow}`, totalQuantity, 4)}${inlineStringCell(`J${totalRow}`, amountLabel, 4)}${numberCell(`K${totalRow}`, totalAmount, 5)}</row>
-  </sheetData>
-  <autoFilter ref="A3:K${lastRow}"/>
-  <mergeCells count="2"><mergeCell ref="A1:K1"/><mergeCell ref="A2:K2"/></mergeCells>
+  <autoFilter ref="A3:F${lastRow}"/>
+  <mergeCells count="2"><mergeCell ref="A1:F1"/><mergeCell ref="A2:F2"/></mergeCells>
   <pageMargins left="0.3" right="0.3" top="0.5" bottom="0.5" header="0.2" footer="0.2"/>
 </worksheet>`;
 }
@@ -243,11 +215,11 @@ function download(blob: Blob, fileName: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function exportCustomerRecordsToExcel(rows: CustomerRecordExportRow[], subtitle: string, fileName: string): void {
+export function exportCustomerRecordsToExcel(rows: CustomerRecordExcelRow[], subtitle: string, fileName: string): void {
   const files = [
     {
       name: '[Content_Types].xml',
-      contents: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`,
+      contents: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`,
     },
     {
       name: '_rels/.rels',
@@ -255,14 +227,13 @@ export function exportCustomerRecordsToExcel(rows: CustomerRecordExportRow[], su
     },
     {
       name: 'xl/workbook.xml',
-      contents: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Customer Records" sheetId="1" r:id="rId1"/><sheet name="Completed Order Items" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+      contents: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Customer Records" sheetId="1" r:id="rId1"/></sheets></workbook>`,
     },
     {
       name: 'xl/_rels/workbook.xml.rels',
-      contents: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`,
+      contents: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`,
     },
     { name: 'xl/worksheets/sheet1.xml', contents: makeWorksheet(rows, subtitle) },
-    { name: 'xl/worksheets/sheet2.xml', contents: makeOrderItemsWorksheet(rows) },
     { name: 'xl/styles.xml', contents: makeStyles() },
   ];
   const bytes = storedZip(files);

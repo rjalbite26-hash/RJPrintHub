@@ -55,4 +55,4 @@ jobs:
       - name: Install Railway CLI
         run: npm install --global @railway/cli
       - name: Deploy backend
-        run: railway up ./backend --path-as-root --project "$RAILWAY_PROJECT_ID" --environment "$RAILWAY_ENVIRONMENT_ID" --service "$RAILWAY_SERVICE_ID" --ci
+        run: railway up --project "$RAILWAY_PROJECT_ID" --environment "$RAILWAY_ENVIRONMENT_ID" --service "$RAILWAY_SERVICE_ID" --ci

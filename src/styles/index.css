@@ -616,6 +616,25 @@
   position: relative;
 }
 
+.public-primary-link::after {
+  position: absolute;
+  right: 0.75rem;
+  bottom: 0;
+  left: 0.75rem;
+  height: 2px;
+  border-radius: 9999px;
+  background: #38bdf8;
+  content: '';
+  pointer-events: none;
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform 220ms var(--ease-printula);
+}
+
+.public-primary-link[aria-current='page']::after {
+  transform: scaleX(1);
+}
+
 .primary-nav-glass {
   position: relative;
   isolation: isolate;

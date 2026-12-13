@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Download, Eye, FileSpreadsheet, FileText, LockKeyhole, Pencil, Search, X } from 'lucide-react';
 import { AdminModal } from '../components/AdminModal';
+import { WalkInOrdersPanel } from '../components/WalkInOrdersPanel';
 import { apiRequest, getCachedApiResponse, SERVICE_NAMES } from '../lib/api';
 import { exportCustomerRecordsToExcel, exportCustomerRecordsToPdf, type CustomerRecordExportOrderItem, type CustomerRecordExportRow } from '../lib/customerRecordExports';
 import { startVisiblePolling } from '../lib/visiblePolling';
@@ -32,6 +33,7 @@ function CustomerRecordAvatar({ fullName, avatarUrl }: { fullName: string; avata
 
 type CustomerDetailTab = 'overview' | 'history';
 type CustomerExportFormat = 'excel' | 'pdf';
+type CustomerSourceFilter = 'all' | 'online' | 'walk-in';
 
 function localDateKey(value: string | Date): string {
   const date = value instanceof Date ? value : new Date(value);
@@ -163,6 +165,7 @@ async function fetchCustomerExportOrderItems(clients: ClientItem[]): Promise<Map
 }
 
 export function ClientsPage() {
+  const [sourceFilter, setSourceFilter] = useState<CustomerSourceFilter>('all');
   const [clients, setClients] = useState<ClientItem[]>(() => getCachedApiResponse<{ clients: ClientItem[]; total: number }>('/api/admin/clients?scope=customer-records&search=&sort=newest&page=1&pageSize=15')?.clients ?? []);
   const [total, setTotal] = useState(() => getCachedApiResponse<{ clients: ClientItem[]; total: number }>('/api/admin/clients?scope=customer-records&search=&sort=newest&page=1&pageSize=15')?.total ?? 0);
   const [page, setPage] = useState(1);
@@ -442,14 +445,14 @@ export function ClientsPage() {
           <h1 className="text-3xl font-bold tracking-tight text-[#151515]">Customer Records</h1>
           <p className="mt-1 max-w-2xl text-sm text-[#667982]">This section contains customers with at least one completed order. Open a record to review its completed-order history.</p>
         </div>
-        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+        {sourceFilter === 'online' && <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
           <button type="button" onClick={() => openExportDialog('excel')} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-[#BFEAF4] bg-[#F0FBFD] px-4 text-sm font-semibold text-[#087fa1] hover:bg-[#E4F8FC] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0799bf] sm:whitespace-nowrap">
             <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />Export to Excel
           </button>
           <button type="button" onClick={() => openExportDialog('pdf')} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-[#DCE8ED] bg-white px-4 text-sm font-semibold text-[#536F79] hover:bg-[#F5FAFC] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0799bf] sm:whitespace-nowrap">
             <FileText className="h-4 w-4" aria-hidden="true" />Export to PDF
           </button>
-        </div>
+        </div>}
       </div>
 
       {error && (
@@ -459,6 +462,18 @@ export function ClientsPage() {
         </div>
       )}
       {notice && <div role="status" className="rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-3 text-sm text-[#166534]">{notice}</div>}
+
+      <div aria-label="Filter customer records" className="inline-flex flex-wrap gap-1 rounded-xl border border-[#DCE8ED] bg-[#F5FAFC] p-1">
+        {([
+          ['all', 'All Customers'],
+          ['online', 'Online Customers'],
+          ['walk-in', 'Walk-in Customers'],
+        ] as const).map(([value, label]) => (
+          <button key={value} type="button" aria-pressed={sourceFilter === value} onClick={() => setSourceFilter(value)} className={`min-h-10 rounded-lg px-3 text-sm font-semibold transition-colors ${sourceFilter === value ? 'bg-white text-[#087fa1] shadow-sm' : 'text-[#667982] hover:bg-white/70'}`}>
+            {label}
+          </button>
+        ))}
+      </div>
 
       <div className="relative max-w-md">
         <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#858585]" />
@@ -475,6 +490,7 @@ export function ClientsPage() {
         />
       </div>
 
+      {sourceFilter !== 'walk-in' && <>
       {/* Completed customer history table */}
       <div className="w-full overflow-x-auto overscroll-x-contain rounded-2xl border border-[#DCE8ED] bg-white" role="region" aria-label="Completed customer records table; scroll horizontally on small screens" tabIndex={0}>
         <table className="w-full min-w-[760px] text-left text-sm">
@@ -573,6 +589,9 @@ export function ClientsPage() {
           </div>
         )}
       </div>
+      </>}
+
+      {sourceFilter !== 'online' && <WalkInOrdersPanel visible search={search} onNotice={setNotice} />}
 
       {/* Customer Record Detail Panel */}
       {selectedDetail && (

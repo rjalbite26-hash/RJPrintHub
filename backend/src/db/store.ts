@@ -18,6 +18,9 @@ import type {
   CustomerEmailOtpRecord,
   CustomerRecord,
   InquiryRecord,
+  WalkInOrderRecord,
+  ShopHourDayRecord,
+  ShopHoursRecord,
   InquiryResponseRecord,
   InquiryStatus,
   ReviewRecord,
@@ -373,6 +376,8 @@ interface LocalSnapshot {
   customerAddresses: CustomerAddressRecord[];
   customerEmailOtps: Record<string, CustomerEmailOtpRecord>;
   customers: CustomerRecord[];
+  walkInOrders: WalkInOrderRecord[];
+  shopHours?: ShopHoursRecord;
   inquiries: InquiryRecord[];
   serviceOverrides: Record<string, ServiceRecord>;
   totalInquirySubmissions?: number;
@@ -393,6 +398,14 @@ const EMPTY_SNAPSHOT: LocalSnapshot = {
   customerAddresses: [],
   customerEmailOtps: {},
   customers: [],
+  walkInOrders: [],
+  shopHours: {
+    timezone: 'Asia/Manila',
+    schedule: (['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const).map((day) => ({
+      day, isOpen: true, openingTime: '07:00', closingTime: '20:00',
+    })),
+    updatedAt: new Date(0).toISOString(),
+  },
   inquiries: [],
   serviceOverrides: {},
   totalInquirySubmissions: 0,
@@ -471,6 +484,7 @@ export class LocalFileStore implements BackendStore {
       try {
         const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as Partial<LocalSnapshot>;
         this.data = { ...structuredClone(EMPTY_SNAPSHOT), ...parsed };
+        this.data.walkInOrders = Array.isArray(parsed.walkInOrders) ? parsed.walkInOrders : [];
         this.data.customerAccounts = this.data.customerAccounts.map((acc) => ({
           ...acc,
           email: stripLegacyDotEmail(acc.email),
@@ -573,6 +587,17 @@ export class LocalFileStore implements BackendStore {
   async saveServiceOverride(service: ServiceRecord): Promise<void> {
     this.data.serviceOverrides[service.id] = structuredClone(service);
     this.persist();
+  }
+
+  async getShopHours(): Promise<ShopHoursRecord> {
+    return structuredClone(this.data.shopHours ?? EMPTY_SNAPSHOT.shopHours!);
+  }
+
+  async saveShopHours(schedule: ShopHourDayRecord[], _updatedByAdminId: string): Promise<ShopHoursRecord> {
+    const saved: ShopHoursRecord = { timezone: 'Asia/Manila', schedule: structuredClone(schedule), updatedAt: new Date().toISOString() };
+    this.data.shopHours = saved;
+    this.persist();
+    return structuredClone(saved);
   }
 
   async listAdmins(): Promise<AdminRecord[]> {
@@ -1785,6 +1810,77 @@ export class LocalFileStore implements BackendStore {
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
+  async listWalkInOrders(input: { search?: string; page?: number; pageSize?: number } = {}) {
+    const q = input.search?.trim().toLowerCase() ?? '';
+    const matches = this.data.walkInOrders
+      .filter((order) => !q || [order.referenceCode, order.customerName, order.contactNumber, order.productService]
+        .some((value) => value.toLowerCase().includes(q)))
+      .sort((first, second) => second.orderDate.localeCompare(first.orderDate) || second.createdAt.localeCompare(first.createdAt));
+    const page = Math.max(1, input.page ?? 1);
+    const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 15));
+    const start = (page - 1) * pageSize;
+    return { orders: matches.slice(start, start + pageSize), total: matches.length };
+  }
+
+  async getWalkInOrderById(id: string): Promise<WalkInOrderRecord | null> {
+    return this.data.walkInOrders.find((order) => order.id === id) ?? null;
+  }
+
+  async createWalkInOrder(input: Omit<WalkInOrderRecord, 'id' | 'referenceCode' | 'createdAt' | 'updatedAt' | 'statusUpdatedAt' | 'completedAt'>): Promise<WalkInOrderRecord> {
+    const existing = this.data.walkInOrders.find((order) => order.idempotencyKey === input.idempotencyKey);
+    if (existing) return existing;
+    const now = new Date().toISOString();
+    const order: WalkInOrderRecord = {
+      ...input,
+      id: crypto.randomUUID(),
+      referenceCode: `WI-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+      customerName: input.customerName.trim(),
+      contactNumber: input.contactNumber.trim(),
+      productService: input.productService.trim(),
+      statusUpdatedAt: now,
+      completedAt: input.completionStatus === 'Completed' ? now : null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.data.walkInOrders.unshift(order);
+    this.persist();
+    return order;
+  }
+
+  async updateWalkInOrder(
+    id: string,
+    input: Partial<Pick<WalkInOrderRecord, 'customerName' | 'contactNumber' | 'productService' | 'quantity' | 'totalAmount' | 'paymentStatus' | 'orderDate' | 'completionStatus'>>,
+  ): Promise<WalkInOrderRecord | null> {
+    const index = this.data.walkInOrders.findIndex((order) => order.id === id);
+    if (index < 0) return null;
+    const existing = this.data.walkInOrders[index]!;
+    const completionChanged = input.completionStatus !== undefined && input.completionStatus !== existing.completionStatus;
+    const now = new Date().toISOString();
+    const updated: WalkInOrderRecord = {
+      ...existing,
+      ...input,
+      customerName: input.customerName?.trim() ?? existing.customerName,
+      contactNumber: input.contactNumber?.trim() ?? existing.contactNumber,
+      productService: input.productService?.trim() ?? existing.productService,
+      statusUpdatedAt: completionChanged ? now : existing.statusUpdatedAt,
+      completedAt: completionChanged
+        ? input.completionStatus === 'Completed' ? now : null
+        : existing.completedAt,
+      updatedAt: now,
+    };
+    this.data.walkInOrders[index] = updated;
+    this.persist();
+    return updated;
+  }
+
+  async deleteWalkInOrder(id: string): Promise<boolean> {
+    const previousCount = this.data.walkInOrders.length;
+    this.data.walkInOrders = this.data.walkInOrders.filter((order) => order.id !== id);
+    if (this.data.walkInOrders.length === previousCount) return false;
+    this.persist();
+    return true;
+  }
+
   async getClientById(id: string): Promise<CustomerRecord | null> {
     return this.data.customers.find((c) => c.id === id) ?? null;
   }
@@ -2299,6 +2395,27 @@ function mapInquiryRow(row: Record<string, unknown>, responses: InquiryResponseR
   };
 }
 
+function mapWalkInOrderRow(row: Record<string, unknown>): WalkInOrderRecord {
+  return {
+    id: String(row.id),
+    referenceCode: String(row.reference_code),
+    customerName: String(row.customer_name),
+    contactNumber: String(row.contact_number),
+    productService: String(row.product_service),
+    quantity: typeof row.quantity === 'number' ? row.quantity : Number(row.quantity ?? 1),
+    totalAmount: typeof row.total_amount === 'number' ? row.total_amount : Number(row.total_amount ?? 0),
+    paymentStatus: row.payment_status as WalkInOrderRecord['paymentStatus'],
+    orderDate: String(row.order_date),
+    completionStatus: row.completion_status as WalkInOrderRecord['completionStatus'],
+    statusUpdatedAt: String(row.status_updated_at ?? row.updated_at),
+    completedAt: (row.completed_at as string | null) ?? null,
+    idempotencyKey: String(row.idempotency_key),
+    createdByAdminId: String(row.created_by_admin_id),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
 export class SupabaseStore implements BackendStore {
   private readonly db: SupabaseClient;
   private serviceImageBucketReady?: Promise<void>;
@@ -2433,6 +2550,28 @@ export class SupabaseStore implements BackendStore {
       { onConflict: 'service_id' },
     );
     if (error) throw new Error('Unable to save service settings.');
+  }
+
+  async getShopHours(): Promise<ShopHoursRecord> {
+    const { data, error } = await this.db.from('shop_hours').select('schedule, updated_at').eq('id', 1).maybeSingle();
+    if (error) throw new Error(error.message || 'Unable to load shop hours.');
+    const fallback = (['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const).map((day) => ({
+      day, isOpen: true, openingTime: '07:00', closingTime: '20:00',
+    }));
+    const schedule = Array.isArray(data?.schedule) ? data.schedule as ShopHourDayRecord[] : fallback;
+    return { timezone: 'Asia/Manila', schedule, updatedAt: String(data?.updated_at ?? new Date(0).toISOString()) };
+  }
+
+  async saveShopHours(schedule: ShopHourDayRecord[], updatedByAdminId: string): Promise<ShopHoursRecord> {
+    const { data, error } = await this.db.from('shop_hours').upsert({
+      id: 1,
+      timezone: 'Asia/Manila',
+      schedule,
+      updated_by_admin_id: updatedByAdminId,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'id' }).select('schedule, updated_at').single();
+    if (error || !data) throw new Error(error?.message || 'Unable to save shop hours.');
+    return { timezone: 'Asia/Manila', schedule: data.schedule as ShopHourDayRecord[], updatedAt: String(data.updated_at) };
   }
 
   private async serviceOverridesById(): Promise<Readonly<Record<string, ServiceRecord>>> {
@@ -4162,6 +4301,74 @@ export class SupabaseStore implements BackendStore {
         updatedAt: String(c.updated_at),
       }))
       .filter((c) => !q || c.fullName.toLowerCase().includes(q) || c.contactInfo.toLowerCase().includes(q));
+  }
+
+  async listWalkInOrders(input: { search?: string; page?: number; pageSize?: number } = {}) {
+    const page = Math.max(1, input.page ?? 1);
+    const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 15));
+    const start = (page - 1) * pageSize;
+    let query = this.db.from('walk_in_orders').select('*', { count: 'exact' });
+    const search = input.search?.trim().replace(/[^\p{L}\p{N}@.+#\s-]/gu, ' ').replace(/\s+/g, ' ') ?? '';
+    if (search) {
+      query = query.or(`customer_name.ilike.%${search}%,contact_number.ilike.%${search}%,product_service.ilike.%${search}%,reference_code.ilike.%${search}%`);
+    }
+    const { data, error, count } = await query
+      .order('order_date', { ascending: false })
+      .order('created_at', { ascending: false })
+      .range(start, start + pageSize - 1);
+    if (error) throw new Error(error.message || 'Unable to load walk-in transactions.');
+    return { orders: (data ?? []).map((row) => mapWalkInOrderRow(row)), total: count ?? 0 };
+  }
+
+  async getWalkInOrderById(id: string): Promise<WalkInOrderRecord | null> {
+    const { data, error } = await this.db.from('walk_in_orders').select('*').eq('id', id).maybeSingle();
+    if (error) throw new Error(error.message || 'Unable to load the walk-in transaction.');
+    return data ? mapWalkInOrderRow(data) : null;
+  }
+
+  async createWalkInOrder(input: Omit<WalkInOrderRecord, 'id' | 'referenceCode' | 'createdAt' | 'updatedAt' | 'statusUpdatedAt' | 'completedAt'>): Promise<WalkInOrderRecord> {
+    const { data, error } = await this.db.from('walk_in_orders').upsert({
+      customer_name: input.customerName.trim(),
+      contact_number: input.contactNumber.trim(),
+      product_service: input.productService.trim(),
+      quantity: input.quantity,
+      total_amount: input.totalAmount,
+      payment_status: input.paymentStatus,
+      order_date: input.orderDate,
+      completion_status: input.completionStatus,
+      completed_at: input.completionStatus === 'Completed' ? new Date().toISOString() : null,
+      idempotency_key: input.idempotencyKey,
+      created_by_admin_id: input.createdByAdminId,
+    }, { onConflict: 'idempotency_key', ignoreDuplicates: true }).select('*').maybeSingle();
+    if (error) throw new Error(error.message || 'Unable to save the walk-in transaction.');
+    if (data) return mapWalkInOrderRow(data);
+    const existing = await this.db.from('walk_in_orders').select('*').eq('idempotency_key', input.idempotencyKey).maybeSingle();
+    if (existing.error || !existing.data) throw new Error(existing.error?.message || 'Unable to confirm the saved walk-in transaction.');
+    return mapWalkInOrderRow(existing.data);
+  }
+
+  async updateWalkInOrder(
+    id: string,
+    input: Partial<Pick<WalkInOrderRecord, 'customerName' | 'contactNumber' | 'productService' | 'quantity' | 'totalAmount' | 'paymentStatus' | 'orderDate' | 'completionStatus'>>,
+  ): Promise<WalkInOrderRecord | null> {
+    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (input.customerName !== undefined) patch.customer_name = input.customerName.trim();
+    if (input.contactNumber !== undefined) patch.contact_number = input.contactNumber.trim();
+    if (input.productService !== undefined) patch.product_service = input.productService.trim();
+    if (input.quantity !== undefined) patch.quantity = input.quantity;
+    if (input.totalAmount !== undefined) patch.total_amount = input.totalAmount;
+    if (input.paymentStatus !== undefined) patch.payment_status = input.paymentStatus;
+    if (input.orderDate !== undefined) patch.order_date = input.orderDate;
+    if (input.completionStatus !== undefined) patch.completion_status = input.completionStatus;
+    const { data, error } = await this.db.from('walk_in_orders').update(patch).eq('id', id).select('*').maybeSingle();
+    if (error) throw new Error(error.message || 'Unable to update the walk-in transaction.');
+    return data ? mapWalkInOrderRow(data) : null;
+  }
+
+  async deleteWalkInOrder(id: string): Promise<boolean> {
+    const { data, error } = await this.db.from('walk_in_orders').delete().eq('id', id).select('id').maybeSingle();
+    if (error) throw new Error(error.message || 'Unable to delete the walk-in transaction.');
+    return Boolean(data);
   }
 
   async getClientById(id: string): Promise<CustomerRecord | null> {

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
-import type { BackendStore, BlogPostOverrideRecord, ClientOrderStatus, InquiryStatus, ServiceOrderFieldRecord, ServiceRecord } from '../db/types.js';
+import type { BackendStore, BlogPostOverrideRecord, ClientOrderStatus, InquiryStatus, ServiceOrderFieldRecord, ServiceRecord, ShopHourDayRecord, WalkInCompletionStatus, WalkInPaymentStatus } from '../db/types.js';
 import { logServerDiagnostic, logServerWarningDiagnostic, requestIdFor } from '../utils/diagnostics.js';
 import {
   getClientIp,
@@ -17,12 +17,54 @@ import {
 
 const VALID_STATUSES = new Set<InquiryStatus>(['Pending', 'Answered', 'Completed', 'Cancelled']);
 const VALID_ORDER_STATUSES = new Set<ClientOrderStatus>(['Pending', 'Done', 'Cancelled']);
+const VALID_WALK_IN_PAYMENT_STATUSES = new Set<WalkInPaymentStatus>(['Paid', 'Unpaid', 'Partially Paid']);
+const VALID_WALK_IN_COMPLETION_STATUSES = new Set<WalkInCompletionStatus>(['Pending', 'In Progress', 'Completed']);
 const VALID_SERVICE_CATEGORIES = new Set(['print-paper', 'keepsakes-gifts', 'engraving-signage', 'physical-services']);
 const VALID_SERVICE_ACCENTS = new Set(['cyan', 'magenta', 'yellow']);
 const VALID_ORDER_FIELD_KINDS = new Set(['select', 'text', 'number', 'checkbox', 'date', 'textarea', 'artwork']);
 const VALID_ORDER_FIELD_VALIDATIONS = new Set(['whole-number', 'positive-whole-number', 'calendar-year', 'today-or-future']);
 const VALID_BLOG_CATEGORIES = new Set(['Design', 'Printing', 'Keepsakes']);
 const MAX_SERVICE_IMAGE_BYTES = 450 * 1024;
+const SHOP_HOUR_DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
+
+function parseShopHoursSchedule(raw: unknown): { schedule?: ShopHourDayRecord[]; error?: string } {
+  if (!Array.isArray(raw) || raw.length !== SHOP_HOUR_DAY_NAMES.length) {
+    return { error: 'Provide shop hours for all seven days.' };
+  }
+  const schedule: ShopHourDayRecord[] = [];
+  for (let index = 0; index < SHOP_HOUR_DAY_NAMES.length; index += 1) {
+    const item = raw[index];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return { error: 'One or more shop-hour entries are invalid.' };
+    const value = item as Record<string, unknown>;
+    const day = SHOP_HOUR_DAY_NAMES[index]!;
+    const openingTime = typeof value.openingTime === 'string' ? value.openingTime : '';
+    const closingTime = typeof value.closingTime === 'string' ? value.closingTime : '';
+    if (value.day !== day || typeof value.isOpen !== 'boolean'
+      || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(openingTime)
+      || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(closingTime)) {
+      return { error: 'Use valid 24-hour opening and closing times for each day.' };
+    }
+    if (value.isOpen && openingTime >= closingTime) {
+      return { error: `${day}: closing time must be later than opening time.` };
+    }
+    schedule.push({ day, isOpen: value.isOpen, openingTime, closingTime });
+  }
+  return { schedule };
+}
+
+function isDateOnly(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+function currentManilaDate(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}
 
 function isAllowedServiceImage(imageSrc: string): boolean {
   if (!imageSrc || /^\/services\/[\w./-]+$/.test(imageSrc) || /^https:\/\//i.test(imageSrc)) return true;
@@ -343,6 +385,12 @@ function buildChartSeries(
     createdAt?: string;
     updatedAt: string;
   }>,
+  walkInOrders: Array<{
+    orderDate: string;
+    completionStatus: WalkInCompletionStatus;
+    statusUpdatedAt: string;
+    completedAt: string | null;
+  }> = [],
 ) {
   const now = new Date();
   const linkedClientIds = new Set(
@@ -360,6 +408,12 @@ function buildChartSeries(
   completedDates.push(...clients
     .filter((c) => !linkedClientIds.has(c.id) && c.orderStatus === 'Done')
     .map((c) => c.statusUpdatedAt ?? c.updatedAt));
+  resolvedDates.push(...walkInOrders
+    .filter((order) => order.completionStatus === 'Completed')
+    .map((order) => order.statusUpdatedAt));
+  completedDates.push(...walkInOrders
+    .filter((order) => order.completionStatus === 'Completed')
+    .map((order) => order.completedAt ?? order.statusUpdatedAt));
 
   const countInRange = (dates: string[], startMs: number, endMs: number) =>
     dates.filter((iso) => {
@@ -372,6 +426,7 @@ function buildChartSeries(
     ...clients
       .filter((c) => !linkedClientIds.has(c.id))
       .map((c) => c.createdAt ?? c.updatedAt),
+    ...walkInOrders.map((order) => new Date(`${order.orderDate}T12:00:00+08:00`).toISOString()),
   ];
 
   const daily: Array<{ label: string; incoming: number; resolved: number; completed: number }> = [];
@@ -417,6 +472,41 @@ function buildChartSeries(
 export function createAdminOpsRouter(store: BackendStore): Router {
   const router = Router();
   router.use(requireAdminSession(store, { minStage: 'mfa_verified' }));
+
+  router.get(
+    '/shop-hours',
+    requireAdminSession(store, { minStage: 'mfa_verified', allowedRoles: ['owner'] }),
+    async (_req, res) => {
+      const shopHours = await store.getShopHours();
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(shopHours);
+    },
+  );
+
+  router.put('/shop-hours', requireAdminSession(store, { minStage: 'mfa_verified', allowedRoles: ['owner'] }), async (req: AuthenticatedAdminRequest, res) => {
+    const parsed = parseShopHoursSchedule(req.body?.schedule);
+    if (!parsed.schedule) {
+      res.status(400).json({ error: parsed.error ?? 'Shop hours are invalid.' });
+      return;
+    }
+    try {
+      const shopHours = await store.saveShopHours(parsed.schedule, req.admin!.id);
+      try {
+        await store.appendActivityLog({
+          actorType: 'admin', actorId: req.admin!.id, actorIdentity: req.admin!.email,
+          category: 'settings', action: 'SHOP_HOURS_UPDATED', description: 'Updated the weekly shop hours.',
+          targetType: 'shop_hours', targetId: '1', metadata: { timezone: 'Asia/Manila' },
+        });
+      } catch (error) {
+        logServerWarningDiagnostic('Shop hours saved but activity logging failed', req, res, error);
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(shopHours);
+    } catch (error) {
+      logServerDiagnostic('Shop hours could not be saved', req, res, error);
+      res.status(500).json({ error: 'Unable to save shop hours. Please retry.', requestId: requestIdFor(res) });
+    }
+  });
 
   router.get(
     '/services',
@@ -993,12 +1083,19 @@ export function createAdminOpsRouter(store: BackendStore): Router {
 
   // Dashboard Summary + Real-Data Charts
   router.get('/dashboard', async (_req, res) => {
-    const [inquiries, generalInquiries, clients, services] = await Promise.all([
+    const [inquiries, generalInquiries, clients, services, firstWalkInPage] = await Promise.all([
       store.listInquirySummaries({ includeResponses: false }),
       store.listInquirySummaries({ serviceId: 'General Inquiry' }),
       store.listClients(),
       store.getServices(),
+      store.listWalkInOrders({ page: 1, pageSize: 100 }),
     ]);
+    const walkInOrders = [...firstWalkInPage.orders];
+    for (let page = 2; walkInOrders.length < firstWalkInPage.total; page += 1) {
+      const result = await store.listWalkInOrders({ page, pageSize: 100 });
+      if (result.orders.length === 0) break;
+      walkInOrders.push(...result.orders);
+    }
     const orderInquiries = inquiries.filter((inquiry) => inquiry.serviceId !== 'General Inquiry');
 
     let pending = 0;
@@ -1030,10 +1127,18 @@ export function createAdminOpsRouter(store: BackendStore): Router {
       }
       else if (orderStatus === 'Cancelled') cancelled += 1;
     }
+    for (const order of walkInOrders) {
+      if (order.completionStatus === 'Pending') pending += 1;
+      else if (order.completionStatus === 'In Progress') answered += 1;
+      else if (order.completionStatus === 'Completed') {
+        completed += 1;
+        if (Number.isFinite(order.totalAmount) && order.totalAmount > 0) totalRevenuePhp += order.totalAmount;
+      }
+    }
 
     const orderLinkedClientIds = new Set(orderInquiries.map((inquiry) => inquiry.customerId).filter((id): id is string => Boolean(id)));
     const chartClients = clients.filter((client) => !linkedClientIds.has(client.id) || orderLinkedClientIds.has(client.id));
-    const chartSeries = buildChartSeries(orderInquiries, chartClients);
+    const chartSeries = buildChartSeries(orderInquiries, chartClients, walkInOrders);
     const dailyVolume = chartSeries.daily.map((d) => ({
       date: d.label,
       label: d.label,
@@ -1050,7 +1155,36 @@ export function createAdminOpsRouter(store: BackendStore): Router {
       count: orderCountByService.get(s.id) ?? 0,
     }));
 
-    const total = orderInquiries.length + clients.filter((client) => !linkedClientIds.has(client.id)).length;
+    const serviceCountByName = new Map(services.map((service) => [service.serviceName.trim().toLocaleLowerCase(), service.id]));
+    const customWalkInDemand = new Map<string, { serviceName: string; count: number }>();
+    for (const order of walkInOrders) {
+      const serviceId = serviceCountByName.get(order.productService.trim().toLocaleLowerCase());
+      if (serviceId) {
+        orderCountByService.set(serviceId, (orderCountByService.get(serviceId) ?? 0) + 1);
+        continue;
+      }
+      const key = order.productService.trim().toLocaleLowerCase();
+      const current = customWalkInDemand.get(key);
+      customWalkInDemand.set(key, { serviceName: current?.serviceName ?? order.productService.trim(), count: (current?.count ?? 0) + 1 });
+    }
+    for (const serviceCount of serviceCounts) {
+      serviceCount.count = orderCountByService.get(serviceCount.serviceId) ?? 0;
+    }
+    const customServiceCounts = [...customWalkInDemand.entries()].map(([key, item]) => ({
+      serviceId: `walk-in-${key.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').slice(0, 60) || 'other'}`,
+      serviceName: item.serviceName,
+      count: item.count,
+    }));
+
+    const total = orderInquiries.length + clients.filter((client) => !linkedClientIds.has(client.id)).length + walkInOrders.length;
+    const normalizePhone = (value: string) => {
+      const digits = value.replace(/\D/g, '');
+      return digits.length === 12 && digits.startsWith('63') ? `0${digits.slice(2)}` : digits;
+    };
+    const existingCustomerPhones = new Set(clients.map((client) => normalizePhone(client.contactInfo)).filter(Boolean));
+    const newWalkInCustomerPhones = new Set(walkInOrders
+      .map((order) => normalizePhone(order.contactNumber))
+      .filter((contact) => contact.length >= 5 && !existingCustomerPhones.has(contact)));
     const unreadInquiries = generalInquiries.filter(
       (inquiry) => inquiry.serviceId === 'General Inquiry' && isInquiryUnreadByAdmin(inquiry),
     );
@@ -1063,11 +1197,11 @@ export function createAdminOpsRouter(store: BackendStore): Router {
         completed,
         totalRevenuePhp,
         cancelled,
-        clients: clients.length,
+        clients: clients.length + newWalkInCustomerPhones.size,
       },
       dailyVolume,
       chartSeries,
-      serviceDemand: serviceCounts,
+      serviceDemand: [...serviceCounts, ...customServiceCounts],
       recentInquiries: unreadInquiries.slice(0, 8),
     });
   });
@@ -1436,6 +1570,194 @@ export function createAdminOpsRouter(store: BackendStore): Router {
     const total = registeredUsers.length;
     const users = registeredUsers.slice((page - 1) * pageSize, page * pageSize);
     res.json({ users, total, page, pageSize });
+  });
+
+  // Walk-in transactions are kept separate from online profiles and inquiries.
+  router.get('/walk-in-orders', async (req, res) => {
+    const search = cleanText(req.query.search).slice(0, 120);
+    const page = Math.max(1, Number(req.query.page ?? 1) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize ?? 15) || 15));
+    const result = await store.listWalkInOrders({ search, page, pageSize });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ...result, page, pageSize });
+  });
+
+  router.post('/walk-in-orders', async (req: AuthenticatedAdminRequest, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const customerName = cleanText(body.customerName);
+    const contactNumber = cleanText(body.contactNumber);
+    const productService = cleanText(body.productService);
+    const quantity = Number(body.quantity);
+    const totalAmount = Number(body.totalAmount);
+    const paymentStatus = cleanText(body.paymentStatus) as WalkInPaymentStatus;
+    const completionStatus = cleanText(body.completionStatus) as WalkInCompletionStatus;
+    const orderDate = cleanText(body.orderDate) || currentManilaDate();
+    const idempotencyKey = cleanText(body.idempotencyKey);
+    const validIdempotencyKey = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey);
+
+    if (customerName.length < 2 || customerName.length > 100 || !isSafeText(customerName)) {
+      res.status(400).json({ error: 'Enter a valid customer name (2–100 characters).' });
+      return;
+    }
+    if (contactNumber.length < 5 || contactNumber.length > 40 || !/^[+\d()\s.-]+$/.test(contactNumber) || contactNumber.replace(/\D/g, '').length < 5) {
+      res.status(400).json({ error: 'Enter a valid contact number.' });
+      return;
+    }
+    if (productService.length < 2 || productService.length > 160 || !isSafeText(productService)) {
+      res.status(400).json({ error: 'Enter a product or service (2–160 characters).' });
+      return;
+    }
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100000) {
+      res.status(400).json({ error: 'Quantity must be a whole number between 1 and 100,000.' });
+      return;
+    }
+    if (!Number.isFinite(totalAmount) || totalAmount < 0 || totalAmount > 9_999_999_999.99) {
+      res.status(400).json({ error: 'Enter a valid total amount.' });
+      return;
+    }
+    if (!VALID_WALK_IN_PAYMENT_STATUSES.has(paymentStatus)) {
+      res.status(400).json({ error: 'Choose a valid payment status.' });
+      return;
+    }
+    if (!VALID_WALK_IN_COMPLETION_STATUSES.has(completionStatus)) {
+      res.status(400).json({ error: 'Choose a valid order completion status.' });
+      return;
+    }
+    if (!isDateOnly(orderDate)) {
+      res.status(400).json({ error: 'Choose a valid order date.' });
+      return;
+    }
+    if (!validIdempotencyKey) {
+      res.status(400).json({ error: 'Refresh the form and try saving again.' });
+      return;
+    }
+
+    const order = await store.createWalkInOrder({
+      customerName,
+      contactNumber,
+      productService,
+      quantity,
+      totalAmount: Math.round(totalAmount * 100) / 100,
+      paymentStatus,
+      orderDate,
+      completionStatus,
+      idempotencyKey,
+      createdByAdminId: req.admin!.id,
+    });
+    await store.appendActivityLog({
+      actorType: 'admin',
+      actorId: req.admin!.id,
+      actorIdentity: req.admin!.email,
+      category: 'orders',
+      action: 'WALK_IN_ORDER_CREATED',
+      description: `Recorded walk-in order ${order.referenceCode} for ${order.customerName}.`,
+      targetType: 'walk_in_order',
+      targetId: order.id,
+      metadata: { referenceCode: order.referenceCode, quantity: order.quantity, totalAmount: order.totalAmount, paymentStatus: order.paymentStatus, completionStatus: order.completionStatus },
+    });
+    res.status(201).json({ order, source: 'Walk-in Customer' });
+  });
+
+  router.patch('/walk-in-orders/:id', async (req: AuthenticatedAdminRequest, res) => {
+    const id = cleanText(req.params.id);
+    if (!isValidId(id)) {
+      res.status(400).json({ error: 'Invalid walk-in order identifier.' });
+      return;
+    }
+    const existing = await store.getWalkInOrderById(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Walk-in transaction not found.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const merged = {
+      customerName: body.customerName === undefined ? existing.customerName : cleanText(body.customerName),
+      contactNumber: body.contactNumber === undefined ? existing.contactNumber : cleanText(body.contactNumber),
+      productService: body.productService === undefined ? existing.productService : cleanText(body.productService),
+      quantity: body.quantity === undefined ? existing.quantity : Number(body.quantity),
+      totalAmount: body.totalAmount === undefined ? existing.totalAmount : Number(body.totalAmount),
+      paymentStatus: (body.paymentStatus === undefined ? existing.paymentStatus : cleanText(body.paymentStatus)) as WalkInPaymentStatus,
+      orderDate: body.orderDate === undefined ? existing.orderDate : cleanText(body.orderDate),
+      completionStatus: (body.completionStatus === undefined ? existing.completionStatus : cleanText(body.completionStatus)) as WalkInCompletionStatus,
+    };
+    if (merged.customerName.length < 2 || merged.customerName.length > 100 || !isSafeText(merged.customerName)) {
+      res.status(400).json({ error: 'Enter a valid customer name (2–100 characters).' });
+      return;
+    }
+    if (merged.contactNumber.length < 5 || merged.contactNumber.length > 40 || !/^[+\d()\s.-]+$/.test(merged.contactNumber) || merged.contactNumber.replace(/\D/g, '').length < 5) {
+      res.status(400).json({ error: 'Enter a valid contact number.' });
+      return;
+    }
+    if (merged.productService.length < 2 || merged.productService.length > 160 || !isSafeText(merged.productService)) {
+      res.status(400).json({ error: 'Enter a product or service (2–160 characters).' });
+      return;
+    }
+    if (!Number.isInteger(merged.quantity) || merged.quantity < 1 || merged.quantity > 100000) {
+      res.status(400).json({ error: 'Quantity must be a whole number between 1 and 100,000.' });
+      return;
+    }
+    if (!Number.isFinite(merged.totalAmount) || merged.totalAmount < 0 || merged.totalAmount > 9_999_999_999.99) {
+      res.status(400).json({ error: 'Enter a valid total amount.' });
+      return;
+    }
+    if (!VALID_WALK_IN_PAYMENT_STATUSES.has(merged.paymentStatus) || !VALID_WALK_IN_COMPLETION_STATUSES.has(merged.completionStatus) || !isDateOnly(merged.orderDate)) {
+      res.status(400).json({ error: 'Choose valid payment, completion, and order date values.' });
+      return;
+    }
+
+    const order = await store.updateWalkInOrder(id, {
+      ...merged,
+      totalAmount: Math.round(merged.totalAmount * 100) / 100,
+    });
+    if (!order) {
+      res.status(404).json({ error: 'Walk-in transaction not found.' });
+      return;
+    }
+    await store.appendActivityLog({
+      actorType: 'admin',
+      actorId: req.admin!.id,
+      actorIdentity: req.admin!.email,
+      category: 'orders',
+      action: 'WALK_IN_ORDER_UPDATED',
+      description: `Updated walk-in order ${order.referenceCode}.`,
+      targetType: 'walk_in_order',
+      targetId: order.id,
+      metadata: { referenceCode: order.referenceCode, quantity: order.quantity, totalAmount: order.totalAmount, paymentStatus: order.paymentStatus, completionStatus: order.completionStatus },
+    });
+    res.json({ order, source: 'Walk-in Customer' });
+  });
+
+  router.delete('/walk-in-orders/:id', requireAdminSession(store, {
+    minStage: 'mfa_verified',
+    allowedRoles: ['owner', 'admin'],
+    requireReauthMinutes: 5,
+  }), async (req: AuthenticatedAdminRequest, res) => {
+    const id = cleanText(req.params.id);
+    if (!isValidId(id)) {
+      res.status(400).json({ error: 'Invalid walk-in order identifier.' });
+      return;
+    }
+    const existing = await store.getWalkInOrderById(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Walk-in transaction not found.' });
+      return;
+    }
+    if (!(await store.deleteWalkInOrder(id))) {
+      res.status(404).json({ error: 'Walk-in transaction not found.' });
+      return;
+    }
+    await store.appendActivityLog({
+      actorType: 'admin',
+      actorId: req.admin!.id,
+      actorIdentity: req.admin!.email,
+      category: 'orders',
+      action: 'WALK_IN_ORDER_DELETED',
+      description: `Deleted walk-in order ${existing.referenceCode}.`,
+      targetType: 'walk_in_order',
+      targetId: existing.id,
+      metadata: { referenceCode: existing.referenceCode },
+    });
+    res.json({ deletedId: id });
   });
 
   // Customer Records Management (sorted, paginated, role + reauth guarded delete)

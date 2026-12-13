@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react';
 import { Check, ImagePlus, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { AdminModal } from '../components/AdminModal';
+import { ShopHoursPanel } from '../components/ShopHoursPanel';
 import { ALL_SERVICES } from '../../../src/data/services';
 import { getServiceOrderFields } from '../../../src/data/serviceOrderFields';
 import { createDefaultServiceImageOptions, IMAGE_OPTION_FIELD_BY_SERVICE } from '../../../src/data/serviceImageOptions';
@@ -554,6 +555,8 @@ export function ServicesSetupPage() {
         </div>
       )}
       {notice && <div role="status" className="rounded-2xl border border-[#CBE2D1] bg-[#EFF7F0] px-4 py-3 text-sm text-[#286047]">{notice}</div>}
+
+      <ShopHoursPanel />
 
       <div className="relative max-w-md">
         <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#858585]" aria-hidden="true" />

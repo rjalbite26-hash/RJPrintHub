@@ -312,6 +312,12 @@ export function createPublicRouter(store: BackendStore): Router {
     res.json({ services });
   });
 
+  router.get('/shop-hours', async (_req, res) => {
+    const shopHours = await store.getShopHours();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ timezone: 'Asia/Manila', schedule: shopHours.schedule, updatedAt: shopHours.updatedAt });
+  });
+
   router.get('/service-overrides', async (_req, res) => {
     const overrides = await store.getServiceOverrides();
     res.setHeader('Cache-Control', 'no-store');

@@ -2,6 +2,7 @@ import { ArrowUpRight, Check, Copy, Mail, MapPin, MessageCircle, Phone } from 'l
 import { useState } from 'react';
 import { useLanguage } from '../../context/LanguageContext';
 import { ReviewSlider } from '../../components/ReviewSlider';
+import { ShopHoursCard } from '../../components/ShopHoursCard';
 import { ScrollReveal } from '../../components/ScrollReveal';
 import { useAppStore } from '../../context/AppStoreContext';
 import { SHOP_EMAIL, SHOP_LOCATION, SHOP_PHONE } from '../../data/services';
@@ -126,6 +127,7 @@ export function ContactPage() {
                 })}
               </div>
               {copyMessage && <p role="status" aria-live="polite" className="mt-3 text-sm text-[#087fa1]">{copyMessage}</p>}
+              <ShopHoursCard />
             </div>
 
             <div className="printula-scale-in printula-delay-2 flex items-start justify-center lg:col-span-7 lg:pt-16">

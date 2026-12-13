@@ -82,6 +82,40 @@ export interface ClientItem {
   latestCompletedAt?: string;
 }
 
+export type WalkInPaymentStatus = 'Paid' | 'Unpaid' | 'Partially Paid';
+export type WalkInCompletionStatus = 'Pending' | 'In Progress' | 'Completed';
+export type ShopHourDay = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday' | 'Sunday';
+
+export interface ShopHourItem {
+  day: ShopHourDay;
+  isOpen: boolean;
+  openingTime: string;
+  closingTime: string;
+}
+
+export interface ShopHoursItem {
+  timezone: 'Asia/Manila';
+  schedule: ShopHourItem[];
+  updatedAt: string;
+}
+
+export interface WalkInOrderItem {
+  id: string;
+  referenceCode: string;
+  customerName: string;
+  contactNumber: string;
+  productService: string;
+  quantity: number;
+  totalAmount: number;
+  paymentStatus: WalkInPaymentStatus;
+  orderDate: string;
+  completionStatus: WalkInCompletionStatus;
+  statusUpdatedAt: string;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ClientDetailProfile {
   email?: string;
   phoneNumber?: string;

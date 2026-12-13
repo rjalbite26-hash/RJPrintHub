@@ -728,10 +728,19 @@ export async function handleGateway(
     if (cached) return toCachedResponse(cached, true, requestId, settings.cacheTtlSeconds);
   }
 
+  const mayRetry = isSafeToRetry(request.method);
   const states = await getBackendStates(settings.targets, settings, fetcher, now());
   const counter = await nextRoundRobinCounter(settings, fetcher, now());
-  const candidates = orderTargets(settings.targets, states, counter, now());
-  const mayRetry = isSafeToRetry(request.method);
+  const orderedCandidates = orderTargets(settings.targets, states, counter, now());
+  // Non-idempotent writes are never replayed after a timeout. Prefer Railway
+  // while it is healthy so a sleeping free Render instance cannot become the
+  // primary and turn a login/order submission into a 503.
+  const railwayTarget = !mayRetry
+    ? orderedCandidates.find((target) => target.name === 'railway')
+    : undefined;
+  const candidates = railwayTarget
+    ? [railwayTarget, ...orderedCandidates.filter((target) => target !== railwayTarget)]
+    : orderedCandidates;
   for (let index = 0; index < candidates.length; index += 1) {
     const target = candidates[index]!;
     const targetStartedAt = now();

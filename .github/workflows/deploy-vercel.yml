@@ -79,6 +79,9 @@ jobs:
           VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ vars.VERCEL_ADMIN_PROJECT_ID }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          BACKEND_GATEWAY_SECRET: ${{ secrets.BACKEND_GATEWAY_SECRET }}
         run: |
           vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
+          test -n "$BACKEND_GATEWAY_SECRET"
+          printf '%s' "$BACKEND_GATEWAY_SECRET" | vercel env add BACKEND_GATEWAY_SECRET --environment production --type secret --force --yes --token="$VERCEL_TOKEN" --scope="$VERCEL_ORG_ID"
           vercel deploy --prod --yes --token="$VERCEL_TOKEN" --scope="$VERCEL_ORG_ID"

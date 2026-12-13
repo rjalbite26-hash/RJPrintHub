@@ -432,7 +432,6 @@ export function ServiceRequestPage() {
             <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-[#303030]">
               <PackageCheck size={18} className="text-[#1683a2]" aria-hidden="true" />
               <h2>{t('Your request details')}</h2>
-              <span className="font-normal text-[#888888]">· {t('Review before sending')}</span>
             </div>
             <InquiryForm
               key={location.key}

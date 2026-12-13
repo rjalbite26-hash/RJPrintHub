@@ -1154,14 +1154,6 @@ export function InquiryForm({
       payload.submissionKey = submissionKeyRef.current;
     }
 
-    if (submitText && !isContact && !existingInquiry) {
-      setReviewPayload(payload);
-      setReviewedServiceSettingsSignature(serviceSettingsSignature);
-      setSubmitError(null);
-      setReviewOpen(true);
-      return;
-    }
-
     void saveInquiry(payload);
   }
 
@@ -2237,7 +2229,7 @@ export function InquiryForm({
                 <span className="font-semibold text-[#087fa1]">{t('Next step:')}</span>{' '}
                 {onGuestSubmit
                   ? t('Sign up or log in to submit this request. Add your order details after signing in.')
-                  : t('Review your order before submitting.')}
+                  : t('Press submit to send your request directly.')}
               </p>
             </div>
           )}

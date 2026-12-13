@@ -2,7 +2,7 @@ import { createHmac, randomInt } from 'node:crypto';
 import os from 'node:os';
 import { Router } from 'express';
 import type { BackendStore, CustomerAccountRecord, CustomerAddressInput, InquiryRecord, ServiceOrderFieldRecord, ServiceReviewRecord } from '../db/types.js';
-import { logServerDiagnostic } from '../utils/diagnostics.js';
+import { logBackgroundDiagnostic, logServerDiagnostic } from '../utils/diagnostics.js';
 const SINTRA_BOARD_SIZE_OPTIONS = ['A4 Sintra Board Stand', 'A4 Sintra Board Box', 'A3 Sintra Board Box'];
 
 function imageOptionLabels(service: { imageOptions?: Array<{ fieldKey: string; label: string }> } | undefined, fieldKey: string, fallback: string[]): string[] {
@@ -2055,21 +2055,17 @@ export function createPublicRouter(store: BackendStore): Router {
       return;
     }
 
-    try {
-      await store.appendActivityLog({
-        actorType: 'customer',
-        actorId: inquiry.customerId,
-        actorIdentity: inquiry.customerNameSnapshot,
-        category: 'inquiries',
-        action: 'INQUIRY_CREATED',
-        description: `New customer inquiry ${inquiry.referenceCode} (${inquiry.serviceId}).`,
-        targetType: 'inquiry',
-        targetId: inquiry.id,
-        metadata: { referenceCode: inquiry.referenceCode, serviceId: inquiry.serviceId },
-      });
-    } catch (error) {
-      logServerDiagnostic('Inquiry saved but activity logging failed', req, res, error);
-    }
+    void store.appendActivityLog({
+      actorType: 'customer',
+      actorId: inquiry.customerId,
+      actorIdentity: inquiry.customerNameSnapshot,
+      category: 'inquiries',
+      action: 'INQUIRY_CREATED',
+      description: `New customer inquiry ${inquiry.referenceCode} (${inquiry.serviceId}).`,
+      targetType: 'inquiry',
+      targetId: inquiry.id,
+      metadata: { referenceCode: inquiry.referenceCode, serviceId: inquiry.serviceId },
+    }).catch((error) => logBackgroundDiagnostic('Inquiry saved but activity logging failed', error));
 
     res.status(201).json({ inquiry });
   });

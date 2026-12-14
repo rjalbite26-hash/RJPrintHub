@@ -1907,7 +1907,18 @@ export function createAdminOpsRouter(store: BackendStore): Router {
       return;
     }
 
-    let items = await store.listClients();
+    const [clientItems, inquiryHistory] = await Promise.all([
+      store.listClients(),
+      store.listInquirySummaries({ includeResponses: false }),
+    ]);
+    let items = clientItems;
+    const historyByClient = new Map<string, typeof inquiryHistory>();
+    for (const inquiry of inquiryHistory) {
+      if (!inquiry.customerId || inquiry.serviceId === 'General Inquiry') continue;
+      const linked = historyByClient.get(inquiry.customerId) ?? [];
+      linked.push(inquiry);
+      historyByClient.set(inquiry.customerId, linked);
+    }
     if (scope === 'pending') {
       items = items.filter((c) => (c.orderStatus ?? 'Pending') === 'Pending');
     } else if (scope === 'completed' || scope === 'done') {

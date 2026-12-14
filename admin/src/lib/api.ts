@@ -61,10 +61,10 @@ function shouldCacheGet(path: string): boolean {
 
 function affectedCachePaths(path: string): string[] {
   if (path.startsWith('/api/admin/inquiries')) {
-    return ['/api/admin/inquiries', '/api/admin/dashboard', '/api/admin/clients'];
+    return ['/api/admin/inquiries', '/api/admin/order-transactions', '/api/admin/dashboard', '/api/admin/clients'];
   }
-  if (path.startsWith('/api/admin/clients')) return ['/api/admin/clients', '/api/admin/dashboard'];
-  if (path.startsWith('/api/admin/walk-in-orders')) return ['/api/admin/walk-in-orders', '/api/admin/dashboard'];
+  if (path.startsWith('/api/admin/clients')) return ['/api/admin/clients', '/api/admin/order-transactions', '/api/admin/dashboard'];
+  if (path.startsWith('/api/admin/walk-in-orders')) return ['/api/admin/walk-in-orders', '/api/admin/order-transactions', '/api/admin/clients', '/api/admin/dashboard'];
   if (path.startsWith('/api/admin/services')) return ['/api/admin/services', '/api/admin/dashboard'];
   if (path.startsWith('/api/admin/shop-hours')) return ['/api/admin/shop-hours'];
   if (path.startsWith('/api/admin/blog-photos')) return ['/api/admin/blog-photos'];
@@ -166,7 +166,7 @@ const PREFETCH_PATHS: Record<string, string> = {
   '/dashboard': '/api/admin/dashboard',
   '/order-request': '/api/admin/inquiries?folder=order-requests&status=All',
   '/messages': '/api/admin/inquiries?folder=active',
-  '/clients': '/api/admin/clients?scope=customer-records&search=&sort=newest&page=1&pageSize=15',
+  '/clients': '/api/admin/clients?scope=customer-records&search=&sort=newest&source=all&page=1&pageSize=15',
   '/users': '/api/admin/users?search=&page=1&pageSize=25',
 };
 

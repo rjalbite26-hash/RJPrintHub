@@ -17,7 +17,10 @@ import type {
   CustomerSessionRecord,
   CustomerEmailOtpRecord,
   CustomerRecord,
+  HistoricalOrderRecord,
   InquiryRecord,
+  OrderTransactionRecord,
+  OrderTransactionStatus,
   WalkInOrderRecord,
   ShopHourDayRecord,
   ShopHoursRecord,
@@ -311,25 +314,23 @@ function sameCustomerIdentity(
   const emailB = stripLegacyDotEmail(b.email || extractEmailFromText(b.contact || ''))
     .trim()
     .toLowerCase();
-  if (emailA && emailB && emailA === emailB) return true;
+  if (emailA && emailB) return emailA === emailB;
 
   const phoneA = extractPhoneDigits(a.contact || '');
   const phoneB = extractPhoneDigits(b.contact || '');
   if (phoneA && phoneB && phoneA === phoneB) return true;
 
-  const nameA = (a.name || '').trim().toLowerCase();
-  const nameB = (b.name || '').trim().toLowerCase();
-  return Boolean(nameA && nameB && nameA === nameB);
+  return false;
 }
 
-function customerThreadKey(email?: string, contact?: string, name?: string): string {
+function customerThreadKey(email?: string, contact?: string, inquiryId?: string): string {
   const em = stripLegacyDotEmail(email || extractEmailFromText(contact || ''))
     .trim()
     .toLowerCase();
   if (em) return `email:${em}`;
   const ph = extractPhoneDigits(contact || '');
   if (ph) return `phone:${ph}`;
-  return `name:${(name || '').trim().toLowerCase()}`;
+  return `inquiry:${inquiryId || crypto.randomUUID()}`;
 }
 
 const ACTIVE_SERVICES: ServiceRecord[] = [
@@ -378,6 +379,7 @@ interface LocalSnapshot {
   customerEmailOtps: Record<string, CustomerEmailOtpRecord>;
   customers: CustomerRecord[];
   walkInOrders: WalkInOrderRecord[];
+  historicalOrders?: HistoricalOrderRecord[];
   shopHours?: ShopHoursRecord;
   inquiries: InquiryRecord[];
   serviceOverrides: Record<string, ServiceRecord>;
@@ -401,6 +403,7 @@ const EMPTY_SNAPSHOT: LocalSnapshot = {
   customerEmailOtps: {},
   customers: [],
   walkInOrders: [],
+  historicalOrders: [],
   shopHours: {
     timezone: 'Asia/Manila',
     schedule: (['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const).map((day) => ({
@@ -508,13 +511,13 @@ export class LocalFileStore implements BackendStore {
             ? stripLegacyDotEmail(inq.customerEmail)
             : extractEmailFromText(stripLegacyDotEmail(inq.customerContactSnapshot)) || undefined,
         }));
-        // Collapse duplicate inquiry threads for the same Gmail or customer name into 1 unified thread
+        // Collapse threads only when the same reliable email or phone identifies the customer.
         const sortedChron = [...normalizedInqs].sort(
           (a, b) => new Date(a.submittedAt).getTime() - new Date(b.submittedAt).getTime(),
         );
         const byCustomerKey = new Map<string, InquiryRecord>();
         for (const inq of sortedChron) {
-          const key = customerThreadKey(inq.customerEmail, inq.customerContactSnapshot, inq.customerNameSnapshot);
+          const key = customerThreadKey(inq.customerEmail, inq.customerContactSnapshot, inq.id);
           const existing = byCustomerKey.get(key);
           if (!existing) {
             byCustomerKey.set(key, { ...inq, responses: [...inq.responses] });
@@ -1042,7 +1045,6 @@ export class LocalFileStore implements BackendStore {
     avatarUrl: string | null;
   }): Promise<void> {
     const emailNorm = stripLegacyDotEmail(input.email?.trim().toLowerCase() ?? '');
-    const nameNorm = input.fullName?.trim().toLowerCase() ?? '';
     let changed = false;
 
     if (emailNorm) {
@@ -1065,20 +1067,11 @@ export class LocalFileStore implements BackendStore {
         });
         changed = true;
       }
-    } else if (nameNorm) {
-      for (const acc of this.data.customerAccounts) {
-        if (acc.fullName.toLowerCase() === nameNorm) {
-          acc.avatarUrl = input.avatarUrl ?? undefined;
-          changed = true;
-        }
-      }
     }
 
     for (const inq of this.data.inquiries) {
       const inqEmail = (inq.customerEmail ?? extractEmailFromText(inq.customerContactSnapshot)).toLowerCase();
-      const matches = emailNorm
-        ? inqEmail === emailNorm
-        : Boolean(nameNorm && !inqEmail && inq.customerNameSnapshot.toLowerCase() === nameNorm);
+      const matches = Boolean(emailNorm && inqEmail === emailNorm);
       if (matches) {
         inq.customerAvatarUrl = input.avatarUrl ?? undefined;
         changed = true;
@@ -1088,7 +1081,6 @@ export class LocalFileStore implements BackendStore {
   }
 
   private resolveLocalAvatar(
-    name: string,
     contact: string,
     explicit?: string,
     email?: string,
@@ -1100,11 +1092,7 @@ export class LocalFileStore implements BackendStore {
       return explicit;
     }
     if (explicit) return explicit;
-    const nameLower = name.trim().toLowerCase();
-    const byName = this.data.customerAccounts.find(
-      (a) => nameLower && a.fullName.toLowerCase() === nameLower,
-    );
-    return byName?.avatarUrl;
+    return undefined;
   }
 
   private syncCustomerFromInquiry(customer: CustomerRecord, inquiry: InquiryRecord, now: string) {
@@ -1231,7 +1219,6 @@ export class LocalFileStore implements BackendStore {
           customerContactSnapshot: contactSnapshot || existingInq.customerContactSnapshot,
           customerEmail: emailNorm || existingInq.customerEmail,
           customerAvatarUrl: this.resolveLocalAvatar(
-            input.customerName,
             contactSnapshot,
             input.avatarUrl || existingInq.customerAvatarUrl,
             emailNorm,
@@ -1253,7 +1240,6 @@ export class LocalFileStore implements BackendStore {
         customerContactSnapshot: contactSnapshot || existingInq.customerContactSnapshot,
         customerEmail: emailNorm || existingInq.customerEmail,
         customerAvatarUrl: this.resolveLocalAvatar(
-          input.customerName,
           contactSnapshot,
           input.avatarUrl || existingInq.customerAvatarUrl,
           emailNorm,
@@ -1310,7 +1296,6 @@ export class LocalFileStore implements BackendStore {
       customerContactSnapshot: contactSnapshot,
       customerEmail: emailNorm || undefined,
       customerAvatarUrl: this.resolveLocalAvatar(
-        input.customerName,
         contactSnapshot,
         input.avatarUrl,
         emailNorm,
@@ -1353,7 +1338,6 @@ export class LocalFileStore implements BackendStore {
       .map((i) => ({
         ...i,
         customerAvatarUrl: this.resolveLocalAvatar(
-          i.customerNameSnapshot,
           i.customerContactSnapshot,
           i.customerAvatarUrl,
           i.customerEmail,
@@ -1416,7 +1400,6 @@ export class LocalFileStore implements BackendStore {
       ...found,
       responses,
       customerAvatarUrl: this.resolveLocalAvatar(
-        found.customerNameSnapshot,
         found.customerContactSnapshot,
         found.customerAvatarUrl,
         found.customerEmail,
@@ -1452,7 +1435,6 @@ export class LocalFileStore implements BackendStore {
     return {
       ...found,
       customerAvatarUrl: this.resolveLocalAvatar(
-        found.customerNameSnapshot,
         found.customerContactSnapshot,
         found.customerAvatarUrl,
         found.customerEmail,
@@ -1812,6 +1794,111 @@ export class LocalFileStore implements BackendStore {
     return this.data.customers
       .filter((c) => !q || c.fullName.toLowerCase().includes(q) || c.contactInfo.toLowerCase().includes(q))
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
+
+  async listOrderTransactions(): Promise<OrderTransactionRecord[]> {
+    const orderInquiries = this.data.inquiries.filter((inquiry) => inquiry.serviceId !== 'General Inquiry');
+    const linkedCustomerIds = new Set(orderInquiries.map((inquiry) => inquiry.customerId).filter((id): id is string => Boolean(id)));
+    for (const inquiry of orderInquiries) {
+      if (inquiry.customerId) continue;
+      const matches = this.data.customers.filter((client) => sameCustomerIdentity(
+        { contact: client.contactInfo },
+        { email: inquiry.customerEmail, contact: inquiry.customerPhoneNumber ?? inquiry.customerContactSnapshot },
+      ));
+      // Treat the customer row as a projection of its linked requests only
+      // when the available email/phone identifies exactly one profile.
+      if (matches.length === 1) linkedCustomerIds.add(matches[0]!.id);
+    }
+    const online: OrderTransactionRecord[] = orderInquiries.map((inquiry) => ({
+      id: `online:${inquiry.id}`,
+      source: 'online',
+      customerId: inquiry.customerId,
+      customerKey: inquiry.customerId
+        ? `customer:${inquiry.customerId}`
+        : inquiry.customerEmail
+          ? `email:${inquiry.customerEmail.trim().toLowerCase()}`
+          : extractPhoneDigits(inquiry.customerPhoneNumber ?? inquiry.customerContactSnapshot)
+            ? `phone:${extractPhoneDigits(inquiry.customerPhoneNumber ?? inquiry.customerContactSnapshot)}`
+            : `inquiry:${inquiry.id}`,
+      customerName: inquiry.customerNameSnapshot,
+      contactInfo: inquiry.customerPhoneNumber ?? inquiry.customerContactSnapshot,
+      customerEmail: inquiry.customerEmail,
+      serviceId: inquiry.serviceId,
+      referenceCode: inquiry.referenceCode,
+      orderItem: inquiry.orderItem || inquiry.serviceId,
+      quantity: inquiry.quantity ?? 1,
+      totalAmount: typeof inquiry.totalPrice === 'number' ? inquiry.totalPrice : null,
+      paymentStatus: null,
+      paidAmount: null,
+      status: inquiry.status === 'Answered' ? 'In Progress' : inquiry.status,
+      orderDate: inquiry.submittedAt,
+      statusUpdatedAt: inquiry.updatedAt,
+      completedAt: inquiry.completedAt ?? null,
+      createdAt: inquiry.submittedAt,
+    }));
+    const legacyClients: OrderTransactionRecord[] = this.data.customers
+      .filter((client) => !linkedCustomerIds.has(client.id))
+      .map((client) => ({
+        id: `legacy:${client.id}`,
+        source: 'legacy',
+        customerId: client.id,
+        customerKey: `customer:${client.id}`,
+        customerName: client.fullName,
+        contactInfo: client.contactInfo,
+        referenceCode: `CL-${client.id.slice(0, 6).toUpperCase()}`,
+        orderItem: client.orderItem || 'Legacy customer order',
+        quantity: client.quantity ?? 1,
+        totalAmount: typeof client.totalPrice === 'number' ? client.totalPrice : null,
+        paymentStatus: null,
+        paidAmount: null,
+        status: client.orderStatus === 'Done' ? 'Completed' : client.orderStatus === 'Cancelled' ? 'Cancelled' : 'Pending',
+        orderDate: client.orderDate ?? client.createdAt,
+        statusUpdatedAt: client.statusUpdatedAt ?? client.updatedAt,
+        completedAt: client.orderStatus === 'Done' ? client.statusUpdatedAt ?? client.updatedAt : null,
+        createdAt: client.createdAt,
+      }));
+    const walkIns: OrderTransactionRecord[] = this.data.walkInOrders.map((order) => ({
+      id: `walk-in:${order.id}`,
+      source: 'walk-in',
+      customerId: null,
+      customerKey: extractPhoneDigits(order.contactNumber)
+        ? `phone:${extractPhoneDigits(order.contactNumber)}`
+        : `walk-in:${order.id}`,
+      customerName: order.customerName,
+      contactInfo: order.contactNumber,
+      referenceCode: order.referenceCode,
+      orderItem: order.productService,
+      quantity: order.quantity,
+      totalAmount: order.totalAmount,
+      paymentStatus: order.paymentStatus,
+      paidAmount: order.paymentStatus === 'Paid' ? order.totalAmount : null,
+      status: order.completionStatus,
+      orderDate: order.orderDate,
+      statusUpdatedAt: order.statusUpdatedAt,
+      completedAt: order.completedAt,
+      createdAt: order.createdAt,
+    }));
+    const historical: OrderTransactionRecord[] = (this.data.historicalOrders ?? []).map((order) => ({
+      id: `historical:${order.id}`,
+      source: 'historical',
+      customerId: null,
+      customerKey: `historical:${order.customerKey}`,
+      customerName: order.customerName,
+      contactInfo: '',
+      referenceCode: order.referenceCode,
+      orderItem: order.orderItem,
+      quantity: order.quantity,
+      totalAmount: order.totalAmount,
+      paymentStatus: order.paymentStatus,
+      paidAmount: order.paidAmount,
+      status: order.status,
+      orderDate: order.orderDate,
+      statusUpdatedAt: order.createdAt,
+      completedAt: order.status === 'Completed' ? order.orderDate : null,
+      createdAt: order.createdAt,
+    }));
+    return [...online, ...legacyClients, ...walkIns, ...historical]
+      .sort((first, second) => second.orderDate.localeCompare(first.orderDate) || second.createdAt.localeCompare(first.createdAt));
   }
 
   async listWalkInOrders(input: { search?: string; page?: number; pageSize?: number } = {}) {
@@ -2445,6 +2532,32 @@ function mapWalkInOrderRow(row: Record<string, unknown>): WalkInOrderRecord {
     createdByAdminId: String(row.created_by_admin_id),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
+  };
+}
+
+function mapOrderTransactionRow(row: Record<string, unknown>): OrderTransactionRecord {
+  const source = String(row.source) as OrderTransactionRecord['source'];
+  const status = String(row.order_status) as OrderTransactionStatus;
+  return {
+    id: String(row.id),
+    source,
+    customerId: typeof row.customer_id === 'string' ? row.customer_id : null,
+    customerKey: typeof row.customer_key === 'string' ? row.customer_key : undefined,
+    customerName: String(row.customer_name ?? ''),
+    contactInfo: String(row.contact_info ?? ''),
+    ...(typeof row.customer_email === 'string' && row.customer_email ? { customerEmail: row.customer_email } : {}),
+    ...(typeof row.service_id === 'string' && row.service_id ? { serviceId: row.service_id } : {}),
+    referenceCode: String(row.reference_code ?? ''),
+    orderItem: String(row.order_item ?? ''),
+    quantity: typeof row.quantity === 'number' ? row.quantity : Number(row.quantity ?? 1),
+    totalAmount: row.total_amount === null || row.total_amount === undefined ? null : Number(row.total_amount),
+    paymentStatus: (row.payment_status as OrderTransactionRecord['paymentStatus']) ?? null,
+    paidAmount: row.paid_amount === null || row.paid_amount === undefined ? null : Number(row.paid_amount),
+    status,
+    orderDate: String(row.order_date),
+    statusUpdatedAt: String(row.status_updated_at ?? row.created_at),
+    completedAt: (row.completed_at as string | null) ?? null,
+    createdAt: String(row.created_at),
   };
 }
 
@@ -3568,7 +3681,6 @@ export class SupabaseStore implements BackendStore {
 
     const avatarByCustomerId = new Map<string, string>();
     const avatarByEmail = new Map<string, string>();
-    const avatarByName = new Map<string, string>();
     const accountByCustomerId = new Map<string, Record<string, unknown>>();
     const accountByEmail = new Map<string, Record<string, unknown>>();
     for (const acc of accounts ?? []) {
@@ -3579,7 +3691,6 @@ export class SupabaseStore implements BackendStore {
       if (!av) continue;
       if (acc.customer_id) avatarByCustomerId.set(String(acc.customer_id), av);
       if (acc.email) avatarByEmail.set(String(acc.email).toLowerCase(), av);
-      if (acc.full_name) avatarByName.set(String(acc.full_name).toLowerCase(), av);
     }
 
     const byInq = new Map<string, InquiryResponseRecord[]>();
@@ -3627,9 +3738,6 @@ export class SupabaseStore implements BackendStore {
               break;
             }
           }
-        }
-        if (!avatar) {
-          avatar = avatarByName.get(mapped.customerNameSnapshot.toLowerCase());
         }
         if (avatar) mapped.customerAvatarUrl = avatar;
         return mapped;
@@ -3897,12 +4005,7 @@ export class SupabaseStore implements BackendStore {
       return serviceQuery().ilike('customer_contact_snapshot', `%${phone}%`);
     };
 
-    const readNameMatches = async () => {
-      if (email || phone || !input.name?.trim()) return { data: null, error: null };
-      return serviceQuery().ilike('customer_name_snapshot', input.name.trim());
-    };
-
-    const candidates = await Promise.all([readEmailMatches(), readPhoneMatches(), readNameMatches()]);
+    const candidates = await Promise.all([readEmailMatches(), readPhoneMatches()]);
     const readError = candidates.find((result) => result.error)?.error;
     if (readError) throw new Error(readError.message || 'Unable to look up the customer request.');
     const rows = [...new Map(candidates.flatMap((result) => result.data ?? []).map((row) => [String(row.id), row])).values()];
@@ -4333,6 +4436,25 @@ export class SupabaseStore implements BackendStore {
         updatedAt: String(c.updated_at),
       }))
       .filter((c) => !q || c.fullName.toLowerCase().includes(q) || c.contactInfo.toLowerCase().includes(q));
+  }
+
+  async listOrderTransactions(): Promise<OrderTransactionRecord[]> {
+    const pageSize = 1000;
+    const rows: Record<string, unknown>[] = [];
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await this.db
+        .from('admin_order_transactions')
+        .select('id,source,customer_id,customer_key,customer_name,contact_info,customer_email,service_id,reference_code,order_item,quantity,total_amount,payment_status,paid_amount,order_status,order_date,status_updated_at,completed_at,created_at')
+        .order('order_date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(offset, offset + pageSize - 1);
+      if (error) throw new Error(error.message || 'Unable to load synchronized order history.');
+      const page = data ?? [];
+      rows.push(...page as Record<string, unknown>[]);
+      if (page.length < pageSize) break;
+    }
+    return rows.map((row) => mapOrderTransactionRow(row));
   }
 
   async listWalkInOrders(input: { search?: string; page?: number; pageSize?: number } = {}) {

@@ -189,6 +189,48 @@ export interface WalkInOrderRecord {
   updatedAt: string;
 }
 
+export type OrderTransactionSource = 'online' | 'walk-in' | 'legacy' | 'historical';
+export type OrderTransactionStatus = 'Pending' | 'In Progress' | 'Completed' | 'Cancelled';
+
+/** One normalized order row shared by the admin dashboard, records, and logs. */
+export interface OrderTransactionRecord {
+  id: string;
+  source: OrderTransactionSource;
+  customerId: string | null;
+  customerKey?: string;
+  customerName: string;
+  contactInfo: string;
+  customerEmail?: string;
+  serviceId?: string;
+  referenceCode: string;
+  orderItem: string;
+  quantity: number;
+  totalAmount: number | null;
+  paymentStatus: WalkInPaymentStatus | null;
+  /** Only populated when a payment amount is actually recorded. */
+  paidAmount: number | null;
+  status: OrderTransactionStatus;
+  orderDate: string;
+  statusUpdatedAt: string;
+  completedAt: string | null;
+  createdAt: string;
+}
+
+export interface HistoricalOrderRecord {
+  id: string;
+  referenceCode: string;
+  customerKey: string;
+  customerName: string;
+  orderItem: string;
+  quantity: number;
+  totalAmount: number;
+  orderDate: string;
+  status: OrderTransactionStatus;
+  paymentStatus: WalkInPaymentStatus | null;
+  paidAmount: number | null;
+  createdAt: string;
+}
+
 export const SHOP_HOUR_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
 export type ShopHourDayName = (typeof SHOP_HOUR_DAYS)[number];
 
@@ -456,6 +498,7 @@ export interface BackendStore {
   }): Promise<{ inquiry: InquiryRecord; response: InquiryResponseRecord } | null>;
   deleteAllMessageHistory(): Promise<{ deletedCount: number }>;
   listClients(search?: string): Promise<CustomerRecord[]>;
+  listOrderTransactions(): Promise<OrderTransactionRecord[]>;
   listWalkInOrders(input?: { search?: string; page?: number; pageSize?: number }): Promise<{ orders: WalkInOrderRecord[]; total: number }>;
   getWalkInOrderById(id: string): Promise<WalkInOrderRecord | null>;
   createWalkInOrder(input: Omit<WalkInOrderRecord, 'id' | 'referenceCode' | 'createdAt' | 'updatedAt' | 'statusUpdatedAt' | 'completedAt'>): Promise<WalkInOrderRecord>;

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
-import type { BackendStore, BlogPostOverrideRecord, ClientOrderStatus, InquiryStatus, ServiceOrderFieldRecord, ServiceRecord, ShopHourDayRecord, WalkInCompletionStatus, WalkInPaymentStatus } from '../db/types.js';
+import type { BackendStore, BlogPostOverrideRecord, ClientOrderStatus, CustomerRecord, InquiryStatus, OrderTransactionRecord, ServiceOrderFieldRecord, ServiceRecord, ShopHourDayRecord, WalkInCompletionStatus, WalkInPaymentStatus } from '../db/types.js';
 import { logServerDiagnostic, logServerWarningDiagnostic, requestIdFor } from '../utils/diagnostics.js';
 import {
   getClientIp,
@@ -370,103 +370,199 @@ function isInquiryUnreadByAdmin(inq: {
   return true;
 }
 
-function buildChartSeries(
-  inquiries: Array<{
-    submittedAt: string;
-    completedAt?: string | null;
-    customerId: string | null;
-    status: InquiryStatus;
-    updatedAt: string;
-  }>,
-  clients: Array<{
-    id: string;
-    orderStatus?: ClientOrderStatus;
-    statusUpdatedAt?: string;
-    createdAt?: string;
-    updatedAt: string;
-  }>,
-  walkInOrders: Array<{
-    orderDate: string;
-    completionStatus: WalkInCompletionStatus;
-    statusUpdatedAt: string;
-    completedAt: string | null;
-  }> = [],
-) {
-  const now = new Date();
-  const linkedClientIds = new Set(
-    inquiries.map((i) => i.customerId).filter((id): id is string => Boolean(id)),
-  );
-  const resolvedDates = inquiries
-    .filter((inquiry) => inquiry.status === 'Completed' || inquiry.status === 'Cancelled')
-    .map((inquiry) => inquiry.updatedAt);
-  const completedDates = inquiries
-    .filter((inquiry) => inquiry.status === 'Completed')
-    .map((inquiry) => inquiry.completedAt ?? inquiry.updatedAt);
-  resolvedDates.push(...clients
-    .filter((c) => !linkedClientIds.has(c.id) && (c.orderStatus === 'Done' || c.orderStatus === 'Cancelled'))
-    .map((c) => c.statusUpdatedAt ?? c.updatedAt));
-  completedDates.push(...clients
-    .filter((c) => !linkedClientIds.has(c.id) && c.orderStatus === 'Done')
-    .map((c) => c.statusUpdatedAt ?? c.updatedAt));
-  resolvedDates.push(...walkInOrders
-    .filter((order) => order.completionStatus === 'Completed')
-    .map((order) => order.statusUpdatedAt));
-  completedDates.push(...walkInOrders
-    .filter((order) => order.completionStatus === 'Completed')
-    .map((order) => order.completedAt ?? order.statusUpdatedAt));
+function manilaDateKey(value: string | Date): string {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(date);
+  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? '';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
 
-  const countInRange = (dates: string[], startMs: number, endMs: number) =>
-    dates.filter((iso) => {
-      const t = new Date(iso).getTime();
-      return t >= startMs && t < endMs;
-    }).length;
+function shiftDateKey(value: string, days: number): string {
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(Date.UTC(year!, month! - 1, day! + days));
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
+}
 
-  const incomingDates = [
-    ...inquiries.map((i) => i.submittedAt),
-    ...clients
-      .filter((c) => !linkedClientIds.has(c.id))
-      .map((c) => c.createdAt ?? c.updatedAt),
-    ...walkInOrders.map((order) => new Date(`${order.orderDate}T12:00:00+08:00`).toISOString()),
-  ];
+function monthDateKey(year: number, month: number): string {
+  const date = new Date(Date.UTC(year, month, 1));
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-01`;
+}
 
-  const daily: Array<{ label: string; incoming: number; resolved: number; completed: number }> = [];
-  for (let i = 6; i >= 0; i -= 1) {
-    const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
-    const dayEnd = new Date(dayStart.getTime() + 86400_000);
+function dateKeyLabel(value: string, options: Intl.DateTimeFormatOptions): string {
+  const [year, month, day] = value.split('-').map(Number);
+  return new Intl.DateTimeFormat('en-US', { ...options, timeZone: 'UTC' })
+    .format(new Date(Date.UTC(year!, month! - 1, day!)));
+}
+
+function buildChartSeries(orders: OrderTransactionRecord[]) {
+  const today = manilaDateKey(new Date());
+  const [year, month] = today.split('-').map(Number);
+  const resolvedDates = orders
+    .filter((order) => order.status === 'Completed' || order.status === 'Cancelled')
+    .map((order) => manilaDateKey(order.statusUpdatedAt));
+  const completedDates = orders
+    .filter((order) => order.status === 'Completed')
+    .map((order) => manilaDateKey(order.completedAt ?? order.statusUpdatedAt));
+  const incomingDates = orders.map((order) => manilaDateKey(order.orderDate));
+  const recordedRevenue = orders
+    .filter((order) => typeof order.paidAmount === 'number' && Number.isFinite(order.paidAmount) && order.paidAmount > 0)
+    .map((order) => ({ date: manilaDateKey(order.orderDate), amount: order.paidAmount! }));
+  const countInRange = (dates: string[], start: string, end: string) =>
+    dates.filter((date) => date && date >= start && date < end).length;
+  const revenueInRange = (start: string, end: string) => recordedRevenue
+    .filter(({ date }) => date && date >= start && date < end)
+    .reduce((sum, item) => sum + item.amount, 0);
+
+  const daily: Array<{ label: string; incoming: number; resolved: number; completed: number; revenue: number }> = [];
+  for (let offset = 6; offset >= 0; offset -= 1) {
+    const start = shiftDateKey(today, -offset);
+    const end = shiftDateKey(start, 1);
     daily.push({
-      label: dayStart.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-      incoming: countInRange(incomingDates, dayStart.getTime(), dayEnd.getTime()),
-      resolved: countInRange(resolvedDates, dayStart.getTime(), dayEnd.getTime()),
-      completed: countInRange(completedDates, dayStart.getTime(), dayEnd.getTime()),
+      label: dateKeyLabel(start, { month: 'short', day: 'numeric' }),
+      incoming: countInRange(incomingDates, start, end),
+      resolved: countInRange(resolvedDates, start, end),
+      completed: countInRange(completedDates, start, end),
+      revenue: revenueInRange(start, end),
     });
   }
 
-  const weekly: Array<{ label: string; incoming: number; resolved: number; completed: number }> = [];
-  for (let w = 3; w >= 0; w -= 1) {
-    const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
-    const endMs = todayEnd - w * 7 * 86400_000;
-    const startMs = endMs - 7 * 86400_000;
+  const weekly: Array<{ label: string; incoming: number; resolved: number; completed: number; revenue: number }> = [];
+  const todayEnd = shiftDateKey(today, 1);
+  for (let offset = 3; offset >= 0; offset -= 1) {
+    const end = shiftDateKey(todayEnd, -offset * 7);
+    const start = shiftDateKey(end, -7);
     weekly.push({
-      label: `Week ${4 - w}`,
-      incoming: countInRange(incomingDates, startMs, endMs),
-      resolved: countInRange(resolvedDates, startMs, endMs),
-      completed: countInRange(completedDates, startMs, endMs),
+      label: `Week ${4 - offset}`,
+      incoming: countInRange(incomingDates, start, end),
+      resolved: countInRange(resolvedDates, start, end),
+      completed: countInRange(completedDates, start, end),
+      revenue: revenueInRange(start, end),
     });
   }
 
-  const monthly: Array<{ label: string; incoming: number; resolved: number; completed: number }> = [];
-  for (let m = 5; m >= 0; m -= 1) {
-    const start = new Date(now.getFullYear(), now.getMonth() - m, 1);
-    const end = new Date(now.getFullYear(), now.getMonth() - m + 1, 1);
+  const monthly: Array<{ label: string; incoming: number; resolved: number; completed: number; revenue: number }> = [];
+  for (let offset = 5; offset >= 0; offset -= 1) {
+    const start = monthDateKey(year!, month! - 1 - offset);
+    const end = monthDateKey(year!, month! - offset);
     monthly.push({
-      label: start.toLocaleDateString('en-US', { month: 'short' }),
-      incoming: countInRange(incomingDates, start.getTime(), end.getTime()),
-      resolved: countInRange(resolvedDates, start.getTime(), end.getTime()),
-      completed: countInRange(completedDates, start.getTime(), end.getTime()),
+      label: dateKeyLabel(start, { month: 'short' }),
+      incoming: countInRange(incomingDates, start, end),
+      resolved: countInRange(resolvedDates, start, end),
+      completed: countInRange(completedDates, start, end),
+      revenue: revenueInRange(start, end),
     });
   }
 
   return { daily, weekly, monthly };
+}
+
+interface AggregatedCustomerRecord {
+  client: CustomerRecord & {
+    inquiryCount: number;
+    completedOrderCount: number;
+    latestCompletedAt?: string;
+    referenceCode: string;
+    sourceType: 'online' | 'walk-in' | 'historical';
+    sourceTypes: OrderTransactionRecord['source'][];
+  };
+  orders: OrderTransactionRecord[];
+  customerKey: string;
+}
+
+function normalizedOrderPhone(value: string): string {
+  const phone = extractCustomerPhone(value);
+  return phone ? phone.replace(/\D/g, '') : '';
+}
+
+function aggregateOrderCustomers(
+  orders: OrderTransactionRecord[],
+  profiles: CustomerRecord[],
+): AggregatedCustomerRecord[] {
+  const indexProfiles = (identity: (client: CustomerRecord) => string) => {
+    const identities = new Map<string, string | null>();
+    for (const client of profiles) {
+      const value = identity(client);
+      if (!value) continue;
+      identities.set(value, identities.has(value) ? null : client.id);
+    }
+    return identities;
+  };
+  const profileByEmail = indexProfiles((client) => extractCustomerEmail(client.contactInfo));
+  const profileByPhone = indexProfiles((client) => normalizedOrderPhone(client.contactInfo));
+  const profilesById = new Map(profiles.map((client) => [client.id, client]));
+
+  const getCustomerKey = (order: OrderTransactionRecord) => {
+    if (order.customerId) return `customer:${order.customerId}`;
+    const email = extractCustomerEmail(order.customerEmail ?? '') || extractCustomerEmail(order.contactInfo);
+    const phone = normalizedOrderPhone(order.contactInfo);
+    const emailProfileId = email ? profileByEmail.get(email) : null;
+    if (emailProfileId) return `customer:${emailProfileId}`;
+    const phoneProfileId = phone ? profileByPhone.get(phone) : null;
+    const phoneProfile = phoneProfileId ? profilesById.get(phoneProfileId) : null;
+    const profileEmail = phoneProfile ? extractCustomerEmail(phoneProfile.contactInfo) : '';
+    if (phoneProfileId && (!email || !profileEmail || email === profileEmail)) return `customer:${phoneProfileId}`;
+    if (email) return `email:${email}`;
+    if (order.customerKey) return order.customerKey;
+    if (phone) return `phone:${phone}`;
+    return `${order.source}:${order.id}`;
+  };
+
+  const groups = new Map<string, OrderTransactionRecord[]>();
+  for (const order of orders) {
+    const key = getCustomerKey(order);
+    const group = groups.get(key) ?? [];
+    group.push({ ...order, customerKey: key });
+    groups.set(key, group);
+  }
+
+  return [...groups.entries()].map(([customerKey, customerOrders]) => {
+    customerOrders.sort((first, second) =>
+      new Date(second.orderDate).getTime() - new Date(first.orderDate).getTime() ||
+      new Date(second.createdAt).getTime() - new Date(first.createdAt).getTime(),
+    );
+    const newest = customerOrders[0]!;
+    const oldest = customerOrders[customerOrders.length - 1]!;
+    const profileId = customerKey.startsWith('customer:') ? customerKey.slice('customer:'.length) : '';
+    const profile = profilesById.get(profileId);
+    const completedOrders = customerOrders.filter((order) => order.status === 'Completed');
+    const sourceTypes = [...new Set(customerOrders.map((order) => order.source))];
+    const sourceType = sourceTypes.some((source) => source === 'online' || source === 'legacy')
+      ? 'online'
+      : sourceTypes.every((source) => source === 'walk-in') ? 'walk-in' : 'historical';
+    const clientId = profile?.id ?? `record:${encodeURIComponent(customerKey)}`;
+    const latestCompletedAt = completedOrders
+      .map((order) => order.completedAt ?? order.statusUpdatedAt)
+      .sort((first, second) => new Date(second).getTime() - new Date(first).getTime())[0];
+    const status = newest.status === 'Completed' ? 'Done' : newest.status === 'Cancelled' ? 'Cancelled' : 'Pending';
+    return {
+      customerKey,
+      orders: customerOrders,
+      client: {
+        id: clientId,
+        fullName: profile?.fullName ?? newest.customerName,
+        contactInfo: profile?.contactInfo ?? newest.contactInfo ?? '',
+        notes: profile?.notes ?? '',
+        orderItem: newest.orderItem,
+        quantity: newest.quantity,
+        totalPrice: newest.totalAmount ?? undefined,
+        orderDate: newest.orderDate,
+        orderStatus: status,
+        statusUpdatedAt: newest.statusUpdatedAt,
+        createdAt: profile?.createdAt ?? oldest.createdAt,
+        updatedAt: profile?.updatedAt ?? newest.statusUpdatedAt,
+        inquiryCount: customerOrders.filter((order) => order.source === 'online').length,
+        completedOrderCount: completedOrders.length,
+        ...(latestCompletedAt ? { latestCompletedAt } : {}),
+        referenceCode: newest.referenceCode,
+        sourceType,
+        sourceTypes,
+      },
+    };
+  });
 }
 
 export function createAdminOpsRouter(store: BackendStore): Router {
@@ -1083,127 +1179,89 @@ export function createAdminOpsRouter(store: BackendStore): Router {
 
   // Dashboard Summary + Real-Data Charts
   router.get('/dashboard', async (_req, res) => {
-    const [inquiries, generalInquiries, clients, services, firstWalkInPage] = await Promise.all([
-      store.listInquirySummaries({ includeResponses: false }),
-      store.listInquirySummaries({ serviceId: 'General Inquiry' }),
+    const [orders, profiles, generalInquiries, services] = await Promise.all([
+      store.listOrderTransactions(),
       store.listClients(),
+      store.listInquirySummaries({ serviceId: 'General Inquiry' }),
       store.getServices(),
-      store.listWalkInOrders({ page: 1, pageSize: 100 }),
     ]);
-    const walkInOrders = [...firstWalkInPage.orders];
-    for (let page = 2; walkInOrders.length < firstWalkInPage.total; page += 1) {
-      const result = await store.listWalkInOrders({ page, pageSize: 100 });
-      if (result.orders.length === 0) break;
-      walkInOrders.push(...result.orders);
-    }
-    const orderInquiries = inquiries.filter((inquiry) => inquiry.serviceId !== 'General Inquiry');
-
-    let pending = 0;
-    let answered = 0;
-    let completed = 0;
-    let cancelled = 0;
-    let totalRevenuePhp = 0;
-    const linkedClientIds = new Set(
-      inquiries.map((i) => i.customerId).filter((id): id is string => Boolean(id)),
-    );
-    for (const inq of orderInquiries) {
-      if (inq.status === 'Pending') pending += 1;
-      else if (inq.status === 'Answered') answered += 1;
-      else if (inq.status === 'Completed') {
-        completed += 1;
-        const orderTotal = Number(inq.totalPrice);
-        if (Number.isFinite(orderTotal) && orderTotal > 0) totalRevenuePhp += orderTotal;
-      }
-      else if (inq.status === 'Cancelled') cancelled += 1;
-    }
-    for (const client of clients) {
-      if (linkedClientIds.has(client.id)) continue;
-      const orderStatus = client.orderStatus ?? 'Pending';
-      if (orderStatus === 'Pending') pending += 1;
-      else if (orderStatus === 'Done') {
-        completed += 1;
-        const orderTotal = Number(client.totalPrice);
-        if (Number.isFinite(orderTotal) && orderTotal > 0) totalRevenuePhp += orderTotal;
-      }
-      else if (orderStatus === 'Cancelled') cancelled += 1;
-    }
-    for (const order of walkInOrders) {
-      if (order.completionStatus === 'Pending') pending += 1;
-      else if (order.completionStatus === 'In Progress') answered += 1;
-      else if (order.completionStatus === 'Completed') {
-        completed += 1;
-        if (Number.isFinite(order.totalAmount) && order.totalAmount > 0) totalRevenuePhp += order.totalAmount;
-      }
-    }
-
-    const orderLinkedClientIds = new Set(orderInquiries.map((inquiry) => inquiry.customerId).filter((id): id is string => Boolean(id)));
-    const chartClients = clients.filter((client) => !linkedClientIds.has(client.id) || orderLinkedClientIds.has(client.id));
-    const chartSeries = buildChartSeries(orderInquiries, chartClients, walkInOrders);
+    const pending = orders.filter((order) => order.status === 'Pending').length;
+    const answered = orders.filter((order) => order.status === 'In Progress').length;
+    const completed = orders.filter((order) => order.status === 'Completed').length;
+    const cancelled = orders.filter((order) => order.status === 'Cancelled').length;
+    const totalRevenuePhp = orders.reduce((sum, order) => {
+      const payment = Number(order.paidAmount);
+      return Number.isFinite(payment) && payment > 0 ? sum + payment : sum;
+    }, 0);
+    const customerCount = aggregateOrderCustomers(orders, profiles).length;
+    const chartSeries = buildChartSeries(orders);
     const dailyVolume = chartSeries.daily.map((d) => ({
       date: d.label,
       label: d.label,
       count: d.completed,
     }));
 
-    const orderCountByService = new Map<string, number>();
-    for (const inquiry of orderInquiries) {
-      orderCountByService.set(inquiry.serviceId, (orderCountByService.get(inquiry.serviceId) ?? 0) + 1);
-    }
-    const serviceCounts = services.map((s) => ({
-      serviceId: s.id,
-      serviceName: s.serviceName,
-      count: orderCountByService.get(s.id) ?? 0,
-    }));
-
     const serviceCountByName = new Map(services.map((service) => [service.serviceName.trim().toLocaleLowerCase(), service.id]));
-    const customWalkInDemand = new Map<string, { serviceName: string; count: number }>();
-    for (const order of walkInOrders) {
-      const serviceId = serviceCountByName.get(order.productService.trim().toLocaleLowerCase());
-      if (serviceId) {
-        orderCountByService.set(serviceId, (orderCountByService.get(serviceId) ?? 0) + 1);
-        continue;
+    const orderCountByService = new Map<string, number>();
+    const customDemand = new Map<string, { serviceName: string; count: number }>();
+    for (const order of orders) {
+      const matched = order.serviceId && services.some((service) => service.id === order.serviceId)
+        ? order.serviceId
+        : serviceCountByName.get(order.orderItem.trim().toLocaleLowerCase());
+      if (matched) {
+        orderCountByService.set(matched, (orderCountByService.get(matched) ?? 0) + 1);
+      } else if (order.source === 'walk-in' || order.source === 'historical') {
+        const key = order.orderItem.trim().toLocaleLowerCase();
+        if (!key) continue;
+        const current = customDemand.get(key);
+        customDemand.set(key, { serviceName: current?.serviceName ?? order.orderItem.trim(), count: (current?.count ?? 0) + 1 });
       }
-      const key = order.productService.trim().toLocaleLowerCase();
-      const current = customWalkInDemand.get(key);
-      customWalkInDemand.set(key, { serviceName: current?.serviceName ?? order.productService.trim(), count: (current?.count ?? 0) + 1 });
     }
-    for (const serviceCount of serviceCounts) {
-      serviceCount.count = orderCountByService.get(serviceCount.serviceId) ?? 0;
-    }
-    const customServiceCounts = [...customWalkInDemand.entries()].map(([key, item]) => ({
-      serviceId: `walk-in-${key.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').slice(0, 60) || 'other'}`,
+    const serviceCounts = services.map((service) => ({
+      serviceId: service.id,
+      serviceName: service.serviceName,
+      count: orderCountByService.get(service.id) ?? 0,
+    }));
+    const customServiceCounts = [...customDemand.entries()].map(([key, item]) => ({
+      serviceId: `historical-${key.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').slice(0, 60) || 'other'}`,
       serviceName: item.serviceName,
       count: item.count,
     }));
-
-    const total = orderInquiries.length + clients.filter((client) => !linkedClientIds.has(client.id)).length + walkInOrders.length;
-    const normalizePhone = (value: string) => {
-      const digits = value.replace(/\D/g, '');
-      return digits.length === 12 && digits.startsWith('63') ? `0${digits.slice(2)}` : digits;
-    };
-    const existingCustomerPhones = new Set(clients.map((client) => normalizePhone(client.contactInfo)).filter(Boolean));
-    const newWalkInCustomerPhones = new Set(walkInOrders
-      .map((order) => normalizePhone(order.contactNumber))
-      .filter((contact) => contact.length >= 5 && !existingCustomerPhones.has(contact)));
     const unreadInquiries = generalInquiries.filter(
       (inquiry) => inquiry.serviceId === 'General Inquiry' && isInquiryUnreadByAdmin(inquiry),
     );
 
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       counts: {
-        total,
+        total: orders.length,
         pending,
         answered,
         completed,
         totalRevenuePhp,
         cancelled,
-        clients: clients.length + newWalkInCustomerPhones.size,
+        clients: customerCount,
       },
       dailyVolume,
       chartSeries,
       serviceDemand: [...serviceCounts, ...customServiceCounts],
+      recentTransactions: orders.slice(0, 8),
       recentInquiries: unreadInquiries.slice(0, 8),
     });
+  });
+
+  router.get('/order-transactions', async (req, res) => {
+    const search = cleanText(req.query.search).toLocaleLowerCase();
+    const requestedStatus = cleanText(req.query.status);
+    const source = cleanText(req.query.source);
+    const transactions = await store.listOrderTransactions();
+    const filtered = transactions.filter((order) => {
+      if (requestedStatus && requestedStatus !== 'All' && order.status !== requestedStatus) return false;
+      if (source && source !== 'All' && order.source !== source) return false;
+      return !search || `${order.referenceCode} ${order.customerName} ${order.orderItem}`.toLocaleLowerCase().includes(search);
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ transactions: filtered, total: filtered.length });
   });
 
   // Message Management (CRM)
@@ -1805,23 +1863,51 @@ export function createAdminOpsRouter(store: BackendStore): Router {
     const page = Math.max(1, Number(req.query.page ?? 1) || 1);
     const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize ?? 12) || 12));
 
-    let items = await store.listClients();
-    const historyByClient = new Map<string, Awaited<ReturnType<typeof store.listInquirySummaries>>>();
-    const inquirySummaries = await store.listInquirySummaries({ includeResponses: false });
-    for (const inquiry of inquirySummaries) {
-      if (!inquiry.customerId) continue;
-      const history = historyByClient.get(inquiry.customerId) ?? [];
-      history.push(inquiry);
-      historyByClient.set(inquiry.customerId, history);
-    }
     if (scope === 'customer-records') {
-      items = items.filter((client) =>
-        historyByClient.get(client.id)?.some((inquiry) =>
-          (inquiry.status === 'Completed' || Boolean(inquiry.completedAt)) && inquiry.serviceId !== 'General Inquiry',
-        ) ||
-        client.orderStatus === 'Done',
-      );
+      const source = cleanText(req.query.source) || 'all';
+      const [orders, profiles] = await Promise.all([store.listOrderTransactions(), store.listClients()]);
+      let records = aggregateOrderCustomers(orders, profiles);
+      if (source === 'online') {
+        records = records.filter((record) => record.client.sourceTypes.some((kind) => kind === 'online' || kind === 'legacy'));
+      } else if (source === 'walk-in') {
+        records = records.filter((record) => record.client.sourceTypes.includes('walk-in'));
+      }
+      if (search) {
+        const query = search.toLocaleLowerCase();
+        records = records.filter(({ client, orders: customerOrders }) =>
+          `${client.fullName} ${client.contactInfo} ${client.referenceCode} ${customerOrders.map((order) => `${order.referenceCode} ${order.orderItem}`).join(' ')}`
+            .toLocaleLowerCase().includes(query),
+        );
+      }
+      if (dateFilter || fromTime || toTime || timeQuery) {
+        records = records.filter(({ orders: customerOrders }) => customerOrders.some((order) => {
+          const timestamp = order.statusUpdatedAt || order.orderDate;
+          const date = new Date(timestamp);
+          const localDate = Number.isNaN(date.getTime()) ? timestamp.slice(0, 10) : manilaDateKey(date);
+          const time = Number.isNaN(date.getTime())
+            ? timestamp.slice(11, 16)
+            : date.toLocaleTimeString('en-GB', { timeZone: 'Asia/Manila', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+          const formatted = Number.isNaN(date.getTime()) ? timestamp : date.toLocaleString('en-US', {
+            timeZone: 'Asia/Manila', year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+          }).toLowerCase();
+          if (dateFilter && localDate !== dateFilter && order.orderDate.slice(0, 10) !== dateFilter) return false;
+          if (fromTime && time < fromTime) return false;
+          if (toTime && time > toTime) return false;
+          if (timeQuery && !localDate.includes(timeQuery) && !order.orderDate.toLowerCase().includes(timeQuery) && !time.includes(timeQuery) && !formatted.includes(timeQuery)) return false;
+          return true;
+        }));
+      }
+      if (sort === 'name') records.sort((a, b) => a.client.fullName.localeCompare(b.client.fullName));
+      else if (sort === 'oldest' || sort === 'date_asc' || sort === 'time_asc') records.sort((a, b) => new Date(a.client.statusUpdatedAt ?? a.client.updatedAt).getTime() - new Date(b.client.statusUpdatedAt ?? b.client.updatedAt).getTime());
+      else records.sort((a, b) => new Date(b.client.statusUpdatedAt ?? b.client.updatedAt).getTime() - new Date(a.client.statusUpdatedAt ?? a.client.updatedAt).getTime());
+      const total = records.length;
+      const clients = records.slice((page - 1) * pageSize, page * pageSize).map((record) => record.client);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ clients, total, page, pageSize });
+      return;
     }
+
+    let items = await store.listClients();
     if (scope === 'pending') {
       items = items.filter((c) => (c.orderStatus ?? 'Pending') === 'Pending');
     } else if (scope === 'completed' || scope === 'done') {
@@ -1933,6 +2019,60 @@ export function createAdminOpsRouter(store: BackendStore): Router {
 
   router.get('/clients/:id', async (req, res) => {
     const id = cleanText(req.params.id);
+    if (id.startsWith('record:') || isValidId(id)) {
+      const [orders, profiles] = await Promise.all([store.listOrderTransactions(), store.listClients()]);
+      const record = aggregateOrderCustomers(orders, profiles).find((item) => item.client.id === id);
+      if (!record && id.startsWith('record:')) {
+        res.status(404).json({ error: 'Customer not found.' });
+        return;
+      }
+      if (record) {
+      const client = profiles.find((profile) => profile.id === record.client.id) ?? null;
+      const inquiriesById = new Map<string, Awaited<ReturnType<typeof store.getInquiryById>>>();
+      if (client) {
+        for (const inquiry of await store.getClientInquiries(client.id)) inquiriesById.set(inquiry.id, inquiry);
+      }
+      const unlinkedOnlineOrders = record.orders.filter((order) => order.source === 'online');
+      const missingInquiries = await Promise.all(unlinkedOnlineOrders.map(async (order) => {
+        const inquiryId = order.id.replace(/^online:/, '');
+        if (inquiriesById.has(inquiryId)) return null;
+        return store.getInquiryById(inquiryId, { includeAttachments: false });
+      }));
+      for (const inquiry of missingInquiries) {
+        if (inquiry) inquiriesById.set(inquiry.id, inquiry);
+      }
+      const inquiries = [...inquiriesById.values()].filter((inquiry): inquiry is NonNullable<typeof inquiry> => Boolean(inquiry));
+      const email = record.orders.find((order) => order.customerEmail)?.customerEmail?.toLowerCase()
+        ?? extractCustomerEmail(record.client.contactInfo);
+      const account = email ? await store.findCustomerAccountByEmail(email) : null;
+      const addresses = account ? await store.listCustomerAddresses(account.id) : [];
+      const avatarUrl = account?.avatarUrl
+        ?? inquiries.find((inquiry) => inquiry.customerAvatarUrl)?.customerAvatarUrl;
+      const hasWalkInOrder = record.orders.some((order) => order.source === 'walk-in');
+      const hasHistoricalOrder = record.orders.some((order) => order.source === 'historical');
+      const accountStatus = account
+        ? (account.emailVerified ? 'Verified' : 'Unverified')
+        : hasWalkInOrder
+          ? 'Walk-in'
+          : hasHistoricalOrder ? 'Historical' : 'Guest';
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        client: record.client,
+        inquiries,
+        orders: record.orders,
+        profile: {
+          email: account?.email || email || undefined,
+          phoneNumber: account?.phoneNumber || extractCustomerPhone(record.client.contactInfo)
+            || record.orders.map((order) => extractCustomerPhone(order.contactInfo)).find(Boolean) || undefined,
+          avatarUrl,
+          accountStatus,
+          accountCreatedAt: account?.createdAt ?? client?.createdAt ?? record.client.createdAt,
+          addresses: addresses.map(({ label, address }) => ({ label, address })),
+        },
+      });
+      return;
+      }
+    }
     if (!isValidId(id)) {
       res.status(400).json({ error: 'Invalid client ID.' });
       return;

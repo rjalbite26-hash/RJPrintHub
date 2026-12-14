@@ -409,13 +409,13 @@ function buildChartSeries(orders: OrderTransactionRecord[]) {
     .map((order) => manilaDateKey(order.completedAt ?? order.statusUpdatedAt));
   const incomingDates = orders.map((order) => manilaDateKey(order.orderDate));
   const recordedRevenue = orders
-    .filter((order) => typeof order.paidAmount === 'number' && Number.isFinite(order.paidAmount) && order.paidAmount > 0)
-    .map((order) => ({ date: manilaDateKey(order.orderDate), amount: order.paidAmount! }));
+    .filter((order) => Number.isFinite(order.revenueAmount) && order.revenueAmount !== 0)
+    .map((order) => ({ date: manilaDateKey(order.orderDate), amount: order.revenueAmount }));
   const countInRange = (dates: string[], start: string, end: string) =>
     dates.filter((date) => date && date >= start && date < end).length;
   const revenueInRange = (start: string, end: string) => recordedRevenue
     .filter(({ date }) => date && date >= start && date < end)
-    .reduce((sum, item) => sum + item.amount, 0);
+    .reduce((sum, item) => sum + Math.round(item.amount * 100), 0) / 100;
 
   const daily: Array<{ label: string; incoming: number; resolved: number; completed: number; revenue: number }> = [];
   for (let offset = 6; offset >= 0; offset -= 1) {
@@ -481,6 +481,7 @@ function normalizedOrderPhone(value: string): string {
 function aggregateOrderCustomers(
   orders: OrderTransactionRecord[],
   profiles: CustomerRecord[],
+  completedOnly = true,
 ): AggregatedCustomerRecord[] {
   const indexProfiles = (identity: (client: CustomerRecord) => string) => {
     const identities = new Map<string, string | null>();
@@ -519,7 +520,9 @@ function aggregateOrderCustomers(
     groups.set(key, group);
   }
 
-  return [...groups.entries()].map(([customerKey, customerOrders]) => {
+  return [...groups.entries()]
+    .filter(([, customerOrders]) => !completedOnly || customerOrders.some((order) => order.status === 'Completed' || Boolean(order.completedAt)))
+    .map(([customerKey, customerOrders]) => {
     customerOrders.sort((first, second) =>
       new Date(second.orderDate).getTime() - new Date(first.orderDate).getTime() ||
       new Date(second.createdAt).getTime() - new Date(first.createdAt).getTime(),
@@ -562,7 +565,7 @@ function aggregateOrderCustomers(
         sourceTypes,
       },
     };
-  });
+    });
 }
 
 export function createAdminOpsRouter(store: BackendStore): Router {
@@ -1189,11 +1192,11 @@ export function createAdminOpsRouter(store: BackendStore): Router {
     const answered = orders.filter((order) => order.status === 'In Progress').length;
     const completed = orders.filter((order) => order.status === 'Completed').length;
     const cancelled = orders.filter((order) => order.status === 'Cancelled').length;
-    const totalRevenuePhp = orders.reduce((sum, order) => {
-      const payment = Number(order.paidAmount);
-      return Number.isFinite(payment) && payment > 0 ? sum + payment : sum;
-    }, 0);
-    const customerCount = aggregateOrderCustomers(orders, profiles).length;
+    const totalRevenuePhp = Math.round(orders.reduce((sum, order) => {
+      const revenue = Number(order.revenueAmount);
+      return Number.isFinite(revenue) ? sum + Math.round(revenue * 100) : sum;
+    }, 0)) / 100;
+    const customerCount = aggregateOrderCustomers(orders, profiles, false).length;
     const chartSeries = buildChartSeries(orders);
     const dailyVolume = chartSeries.daily.map((d) => ({
       date: d.label,
@@ -1249,6 +1252,97 @@ export function createAdminOpsRouter(store: BackendStore): Router {
       recentInquiries: unreadInquiries.slice(0, 8),
     });
   });
+
+  router.patch(
+    '/order-transactions/:id/payment',
+    requireAdminSession(store, {
+      minStage: 'mfa_verified',
+      allowedRoles: ['owner', 'admin'],
+      requireReauthMinutes: 5,
+    }),
+    async (req: AuthenticatedAdminRequest, res) => {
+      const id = cleanText(req.params.id);
+      if (!/^(?:online|walk-in|legacy|historical):[A-Za-z0-9_-]{3,120}$/.test(id)) {
+        res.status(400).json({ error: 'Invalid transaction identifier.' });
+        return;
+      }
+      const order = (await store.listOrderTransactions()).find((transaction) => transaction.id === id);
+      if (!order) {
+        res.status(404).json({ error: 'Order transaction not found.' });
+        return;
+      }
+
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? req.body as Record<string, unknown>
+        : {};
+      const parseMoney = (value: unknown): number | null => {
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 9_999_999_999.99) return null;
+        const cents = Math.round(value * 100);
+        return Math.abs(value * 100 - cents) < 0.000001 ? cents / 100 : null;
+      };
+      const paidAmount = parseMoney(body.paidAmount);
+      const refundedAmount = parseMoney(body.refundedAmount);
+      const nonRefundableAmount = parseMoney(body.nonRefundableAmount);
+      if (paidAmount === null || refundedAmount === null || nonRefundableAmount === null) {
+        res.status(400).json({ error: 'Enter valid non-negative payment amounts with up to two decimal places.' });
+        return;
+      }
+      if (order.totalAmount !== null && paidAmount > order.totalAmount) {
+        res.status(400).json({ error: 'The total paid cannot exceed the saved order total.' });
+        return;
+      }
+      if (refundedAmount > paidAmount) {
+        res.status(400).json({ error: 'The refunded amount cannot exceed the total paid.' });
+        return;
+      }
+      if (nonRefundableAmount > paidAmount - refundedAmount) {
+        res.status(400).json({ error: 'The retained amount cannot exceed the amount remaining after refunds.' });
+        return;
+      }
+      if (order.status !== 'Cancelled' && nonRefundableAmount > 0) {
+        res.status(400).json({ error: 'A retained non-refundable amount can only be recorded for a canceled order.' });
+        return;
+      }
+
+      try {
+        await store.recordOrderPayment({
+          transactionId: id,
+          paidAmount,
+          refundedAmount,
+          nonRefundableAmount,
+          updatedByAdminId: req.admin!.id,
+        });
+        const transaction = (await store.listOrderTransactions()).find((item) => item.id === id);
+        if (!transaction) throw new Error('The saved order transaction could not be reloaded.');
+        try {
+          await store.appendActivityLog({
+            actorType: 'admin',
+            actorId: req.admin!.id,
+            actorIdentity: req.admin!.email,
+            category: 'orders',
+            action: 'ORDER_PAYMENT_UPDATED',
+            description: `Updated the payment record for ${order.referenceCode}.`,
+            targetType: 'order_transaction',
+            targetId: id,
+            metadata: {
+              referenceCode: order.referenceCode,
+              paidAmount,
+              refundedAmount,
+              nonRefundableAmount,
+              revenueAmount: transaction.revenueAmount,
+            },
+          });
+        } catch (error) {
+          logServerWarningDiagnostic('Order payment saved but activity logging failed', req, res, error);
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ transaction });
+      } catch (error) {
+        logServerDiagnostic('Unable to update order payment record', req, res, error);
+        res.status(500).json({ error: 'Unable to save the order payment record.' });
+      }
+    },
+  );
 
   router.get('/order-transactions', async (req, res) => {
     const search = cleanText(req.query.search).toLocaleLowerCase();

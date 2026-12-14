@@ -109,7 +109,7 @@ export function DashboardPage() {
     { label: 'Total Order Requests', value: counts.total, note: 'All customer orders', icon: Layers, to: '/order-request', card: 'border-[#DCE8ED] bg-white', iconColor: 'text-[#0799bf]', valueClass: 'text-[34px]' },
     { label: 'Pending', value: counts.pending, note: 'Awaiting a reply', icon: Clock3, to: '/order-request?status=Pending', card: 'border-[#DCE8ED] bg-white', iconColor: 'text-[#0799bf]', valueClass: 'text-[34px]' },
     { label: 'Processing', value: counts.answered, note: 'Orders being prepared', icon: MessageSquare, to: '/order-request?status=Answered', card: 'border-[#DCE8ED] bg-white', iconColor: 'text-[#0799bf]', valueClass: 'text-[34px]' },
-    { label: 'Total Revenue', value: formatPhpAmount(counts.totalRevenuePhp), note: 'From recorded payments', icon: Banknote, to: '/order-request?status=Completed', card: 'border-[#DCE8ED] bg-white', iconColor: 'text-[#0799bf]', valueClass: 'text-2xl sm:text-[34px]' },
+    { label: 'Total Revenue', value: formatPhpAmount(counts.totalRevenuePhp), note: 'Paid orders and settled imported history', icon: Banknote, to: '/order-request?status=Completed', card: 'border-[#DCE8ED] bg-white', iconColor: 'text-[#0799bf]', valueClass: 'text-2xl sm:text-[34px]' },
     { label: 'Total Customers', value: counts.clients, note: 'Unique customer identities', icon: Users, to: '/clients', card: 'border-[#DCE8ED] bg-white', iconColor: 'text-[#0799bf]', valueClass: 'text-[34px]' },
   ] as const;
 
@@ -153,7 +153,7 @@ export function DashboardPage() {
                 <h2 className="text-[20px] font-bold tracking-tight text-[#151515]">{chartMetric === 'revenue' ? 'Revenue' : 'Completed Orders'}</h2>
                 <span className="rounded-full bg-[#E4F8FC] px-3 py-1 text-xs font-semibold text-[#087fa1] tabular-nums">{chartMetric === 'revenue' ? formatPhpAmount(totalForPeriod) : `${totalForPeriod} completed ${totalForPeriod === 1 ? 'order' : 'orders'}`}</span>
               </div>
-              <p className="mt-1 text-sm text-[#667982]">{chartMetric === 'revenue' ? 'Recorded payments by order date' : 'Completed customer orders over time'}</p>
+              <p className="mt-1 text-sm text-[#667982]">{chartMetric === 'revenue' ? 'Net paid revenue by order date' : 'Completed customer orders over time'}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1 rounded-full border border-[#DCE8ED] bg-[#F5FAFC] p-1" role="group" aria-label="Chart metric">
@@ -203,10 +203,10 @@ export function DashboardPage() {
                 <g key={point.label}>
                   <circle cx={point.x} cy={point.y} r="5" fill="#FFFFFF" stroke="#0799bf" strokeWidth="3" />
                   <text x={point.x} y={chartH - 9} textAnchor="middle" fontSize="12" fontWeight="500" fill="#667982">{point.label}</text>
-                  <title>{chartMetric === 'revenue' ? `${point.label}: ${formatPhpAmount(point.value)} recorded payments` : `${point.label}: ${point.value} completed ${point.value === 1 ? 'order' : 'orders'}`}</title>
+                  <title>{chartMetric === 'revenue' ? `${point.label}: ${formatPhpAmount(point.value)} net paid revenue` : `${point.label}: ${point.value} completed ${point.value === 1 ? 'order' : 'orders'}`}</title>
                 </g>
               ))}
-              {chartPoints.length > 0 && chartMetric === 'revenue' && chartPoints.every((point) => point.value === 0) && <text x={chartW / 2} y={chartH / 2} textAnchor="middle" fontSize="14" fill="#858585">No recorded payments for this period</text>}
+              {chartPoints.length > 0 && chartMetric === 'revenue' && chartPoints.every((point) => point.value === 0) && <text x={chartW / 2} y={chartH / 2} textAnchor="middle" fontSize="14" fill="#858585">No paid revenue for this period</text>}
               {chartPoints.length === 0 && <text x={chartW / 2} y={chartH / 2} textAnchor="middle" fontSize="14" fill="#858585">No completed orders for this period</text>}
             </svg>
           </div>
@@ -272,7 +272,8 @@ export function DashboardPage() {
                   <p className="mt-1 truncate text-sm text-[#667982]">{order.orderItem} · {order.quantity} {order.quantity === 1 ? 'item' : 'items'} · {order.source === 'walk-in' ? 'Walk-in' : order.source === 'historical' || order.source === 'legacy' ? 'Historical' : 'Online'}</p>
                 </div>
                 <div className="flex shrink-0 items-center gap-3">
-                  <span className="text-sm font-semibold tabular-nums text-[#151515]">{order.totalAmount === null ? '—' : formatPhpAmount(order.totalAmount)}</span>
+                  <span className="text-right text-xs tabular-nums text-[#667982]">Revenue<br /><strong className="text-sm font-semibold text-[#087fa1]">{formatPhpAmount(order.revenueAmount)}</strong></span>
+                  <span className="text-right text-xs tabular-nums text-[#667982]">Order total<br /><strong className="text-sm font-semibold text-[#151515]">{order.totalAmount === null ? '—' : formatPhpAmount(order.totalAmount)}</strong></span>
                   <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${order.status === 'Completed' ? 'bg-[#EAF5EC] text-[#356348]' : order.status === 'Cancelled' ? 'bg-[#FFF0EA] text-[#A63A27]' : order.status === 'In Progress' ? 'bg-[#DCEAF5] text-[#3D6788]' : 'bg-[#FCEBC5] text-[#896613]'}`}>{order.status}</span>
                 </div>
               </li>

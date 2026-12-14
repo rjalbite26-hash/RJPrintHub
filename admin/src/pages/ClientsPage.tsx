@@ -233,6 +233,10 @@ export function ClientsPage() {
       totalAmount: typeof inquiry.totalPrice === 'number' ? inquiry.totalPrice : null,
       paymentStatus: null,
       paidAmount: null,
+      refundedAmount: 0,
+      nonRefundableAmount: 0,
+      paymentSource: null,
+      revenueAmount: 0,
       status: inquiry.status === 'Answered' ? 'In Progress' : inquiry.status,
       orderDate: inquiry.submittedAt,
       statusUpdatedAt: inquiry.updatedAt,
@@ -245,9 +249,9 @@ export function ClientsPage() {
   const mostRecentOrder = [...customerOrders].sort((first, second) =>
     new Date(second.orderDate).getTime() - new Date(first.orderDate).getTime(),
   )[0];
-  const paidHistory = customerOrders.filter((order) => typeof order.paidAmount === 'number');
+  const paidHistory = customerOrders.filter((order) => typeof order.paidAmount === 'number' || order.revenueAmount > 0);
   const hasSpentData = paidHistory.length > 0;
-  const totalSpent = paidHistory.reduce((sum, order) => sum + (order.paidAmount ?? 0), 0);
+  const totalSpent = customerOrders.reduce((sum, order) => sum + order.revenueAmount, 0);
   const detailProfile = selectedDetail?.profile;
   const detailStatus = detailLoading && !detailProfile
     ? 'Loading'
@@ -279,7 +283,7 @@ export function ClientsPage() {
           <div><dt className="text-xs text-[#667982]">Service</dt><dd className="mt-1 font-medium text-[#151515]">{serviceName}</dd></div>
           <div><dt className="text-xs text-[#667982]">Quantity</dt><dd className="mt-1 font-medium text-[#151515]">{order.quantity}</dd></div>
           <div><dt className="text-xs text-[#667982]">Amount</dt><dd className="mt-1 font-semibold text-[#087fa1]">{typeof order.totalAmount === 'number' ? formatRecordAmount(order.totalAmount) : 'Unavailable'}</dd></div>
-          {order.paymentStatus && <div><dt className="text-xs text-[#667982]">Payment</dt><dd className="mt-1 font-medium text-[#151515]">{order.paymentStatus}{typeof order.paidAmount === 'number' ? ` · ${formatRecordAmount(order.paidAmount)} paid` : ''}</dd></div>}
+          {(order.paymentStatus || order.paymentSource === 'legacy_assumed' || order.refundedAmount > 0) && <div><dt className="text-xs text-[#667982]">Payment</dt><dd className="mt-1 font-medium text-[#151515]">{order.paymentSource === 'legacy_assumed' ? 'Assumed paid (imported history)' : order.paymentStatus ?? 'Recorded'}{typeof order.paidAmount === 'number' ? ` · ${formatRecordAmount(order.paidAmount)} paid` : ''}{order.refundedAmount > 0 ? ` · ${formatRecordAmount(order.refundedAmount)} refunded` : ''}</dd></div>}
         </dl>
       </li>
     );

@@ -19,6 +19,7 @@ import type {
   CustomerRecord,
   HistoricalOrderRecord,
   InquiryRecord,
+  OrderPaymentRecord,
   OrderTransactionRecord,
   OrderTransactionStatus,
   WalkInOrderRecord,
@@ -33,6 +34,7 @@ import type {
   ServiceOrderFieldAnswerRecord,
   ServiceRecord,
 } from './types.js';
+import { assumedLegacyPayment, calculateRevenueAmount } from './orderRevenue.js';
 import { redactSecrets } from '../security/crypto.js';
 import { logBackgroundDiagnostic } from '../utils/diagnostics.js';
 
@@ -380,6 +382,7 @@ interface LocalSnapshot {
   customers: CustomerRecord[];
   walkInOrders: WalkInOrderRecord[];
   historicalOrders?: HistoricalOrderRecord[];
+  orderPayments?: OrderPaymentRecord[];
   shopHours?: ShopHoursRecord;
   inquiries: InquiryRecord[];
   serviceOverrides: Record<string, ServiceRecord>;
@@ -404,6 +407,7 @@ const EMPTY_SNAPSHOT: LocalSnapshot = {
   customers: [],
   walkInOrders: [],
   historicalOrders: [],
+  orderPayments: [],
   shopHours: {
     timezone: 'Asia/Manila',
     schedule: (['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const).map((day) => ({
@@ -492,6 +496,7 @@ export class LocalFileStore implements BackendStore {
         this.data = { ...structuredClone(EMPTY_SNAPSHOT), ...parsed };
         this.data.serviceReviewLikes = Array.isArray(parsed.serviceReviewLikes) ? parsed.serviceReviewLikes : [];
         this.data.walkInOrders = Array.isArray(parsed.walkInOrders) ? parsed.walkInOrders : [];
+        this.data.orderPayments = Array.isArray(parsed.orderPayments) ? parsed.orderPayments : [];
         this.data.customerAccounts = this.data.customerAccounts.map((acc) => ({
           ...acc,
           email: stripLegacyDotEmail(acc.email),
@@ -1830,6 +1835,10 @@ export class LocalFileStore implements BackendStore {
       totalAmount: typeof inquiry.totalPrice === 'number' ? inquiry.totalPrice : null,
       paymentStatus: null,
       paidAmount: null,
+      refundedAmount: 0,
+      nonRefundableAmount: 0,
+      paymentSource: null,
+      revenueAmount: 0,
       status: inquiry.status === 'Answered' ? 'In Progress' : inquiry.status,
       orderDate: inquiry.submittedAt,
       statusUpdatedAt: inquiry.updatedAt,
@@ -1851,6 +1860,10 @@ export class LocalFileStore implements BackendStore {
         totalAmount: typeof client.totalPrice === 'number' ? client.totalPrice : null,
         paymentStatus: null,
         paidAmount: null,
+        refundedAmount: 0,
+        nonRefundableAmount: 0,
+        paymentSource: null,
+        revenueAmount: 0,
         status: client.orderStatus === 'Done' ? 'Completed' : client.orderStatus === 'Cancelled' ? 'Cancelled' : 'Pending',
         orderDate: client.orderDate ?? client.createdAt,
         statusUpdatedAt: client.statusUpdatedAt ?? client.updatedAt,
@@ -1872,6 +1885,10 @@ export class LocalFileStore implements BackendStore {
       totalAmount: order.totalAmount,
       paymentStatus: order.paymentStatus,
       paidAmount: order.paymentStatus === 'Paid' ? order.totalAmount : null,
+      refundedAmount: 0,
+      nonRefundableAmount: 0,
+      paymentSource: order.paymentStatus === 'Paid' ? 'recorded' : null,
+      revenueAmount: 0,
       status: order.completionStatus,
       orderDate: order.orderDate,
       statusUpdatedAt: order.statusUpdatedAt,
@@ -1891,14 +1908,59 @@ export class LocalFileStore implements BackendStore {
       totalAmount: order.totalAmount,
       paymentStatus: order.paymentStatus,
       paidAmount: order.paidAmount,
+      refundedAmount: 0,
+      nonRefundableAmount: 0,
+      paymentSource: null,
+      revenueAmount: 0,
       status: order.status,
       orderDate: order.orderDate,
       statusUpdatedAt: order.createdAt,
       completedAt: order.status === 'Completed' ? order.orderDate : null,
       createdAt: order.createdAt,
     }));
-    return [...online, ...legacyClients, ...walkIns, ...historical]
+    const transactions = [...online, ...legacyClients, ...walkIns, ...historical]
       .sort((first, second) => second.orderDate.localeCompare(first.orderDate) || second.createdAt.localeCompare(first.createdAt));
+    return transactions.map((order) => {
+      const payment = (this.data.orderPayments ?? []).find((record) => record.transactionId === order.id);
+      const assumed = payment ? null : assumedLegacyPayment(order);
+      const inactiveLegacyAssumption = payment?.origin === 'legacy_assumed' && order.status !== 'Completed';
+      const paidAmount = inactiveLegacyAssumption ? null : payment?.paidAmount ?? assumed?.paidAmount ?? order.paidAmount;
+      const refundedAmount = payment?.refundedAmount ?? 0;
+      const nonRefundableAmount = payment?.nonRefundableAmount ?? 0;
+      const paymentSource = inactiveLegacyAssumption ? null : payment?.origin ?? assumed?.paymentSource ?? order.paymentSource;
+      const netPaid = Math.max((paidAmount ?? 0) - refundedAmount, 0);
+      const paymentStatus = inactiveLegacyAssumption
+        ? 'Unpaid'
+        : payment || assumed
+        ? netPaid <= 0
+          ? 'Unpaid'
+          : order.totalAmount !== null && netPaid >= order.totalAmount
+            ? 'Paid'
+            : 'Partially Paid'
+        : order.paymentStatus;
+      return {
+        ...order,
+        paymentStatus,
+        paidAmount,
+        refundedAmount,
+        nonRefundableAmount,
+        paymentSource,
+        revenueAmount: calculateRevenueAmount({ status: order.status, paidAmount, refundedAmount, nonRefundableAmount, paymentSource }),
+      };
+    });
+  }
+
+  async recordOrderPayment(input: Omit<OrderPaymentRecord, 'origin' | 'updatedAt'> & { updatedAt?: string }): Promise<OrderPaymentRecord> {
+    const record: OrderPaymentRecord = {
+      ...input,
+      origin: 'recorded',
+      updatedAt: input.updatedAt ?? new Date().toISOString(),
+    };
+    const existingIndex = (this.data.orderPayments ?? []).findIndex((item) => item.transactionId === record.transactionId);
+    if (existingIndex >= 0) this.data.orderPayments![existingIndex] = record;
+    else this.data.orderPayments!.push(record);
+    this.persist();
+    return structuredClone(record);
   }
 
   async listWalkInOrders(input: { search?: string; page?: number; pageSize?: number } = {}) {
@@ -2553,6 +2615,10 @@ function mapOrderTransactionRow(row: Record<string, unknown>): OrderTransactionR
     totalAmount: row.total_amount === null || row.total_amount === undefined ? null : Number(row.total_amount),
     paymentStatus: (row.payment_status as OrderTransactionRecord['paymentStatus']) ?? null,
     paidAmount: row.paid_amount === null || row.paid_amount === undefined ? null : Number(row.paid_amount),
+    refundedAmount: Number(row.refunded_amount ?? 0),
+    nonRefundableAmount: Number(row.non_refundable_amount ?? 0),
+    paymentSource: (row.payment_source as OrderTransactionRecord['paymentSource']) ?? null,
+    revenueAmount: Number(row.revenue_amount ?? 0),
     status,
     orderDate: String(row.order_date),
     statusUpdatedAt: String(row.status_updated_at ?? row.created_at),
@@ -4444,7 +4510,7 @@ export class SupabaseStore implements BackendStore {
     for (let offset = 0; ; offset += pageSize) {
       const { data, error } = await this.db
         .from('admin_order_transactions')
-        .select('id,source,customer_id,customer_key,customer_name,contact_info,customer_email,service_id,reference_code,order_item,quantity,total_amount,payment_status,paid_amount,order_status,order_date,status_updated_at,completed_at,created_at')
+        .select('id,source,customer_id,customer_key,customer_name,contact_info,customer_email,service_id,reference_code,order_item,quantity,total_amount,payment_status,paid_amount,refunded_amount,non_refundable_amount,payment_source,revenue_amount,order_status,order_date,status_updated_at,completed_at,created_at')
         .order('order_date', { ascending: false })
         .order('created_at', { ascending: false })
         .order('id', { ascending: false })
@@ -4455,6 +4521,29 @@ export class SupabaseStore implements BackendStore {
       if (page.length < pageSize) break;
     }
     return rows.map((row) => mapOrderTransactionRow(row));
+  }
+
+  async recordOrderPayment(input: Omit<OrderPaymentRecord, 'origin' | 'updatedAt'> & { updatedAt?: string }): Promise<OrderPaymentRecord> {
+    const updatedAt = input.updatedAt ?? new Date().toISOString();
+    const { data, error } = await this.db.from('order_payment_records').upsert({
+      transaction_id: input.transactionId,
+      paid_amount: input.paidAmount,
+      refunded_amount: input.refundedAmount,
+      non_refundable_amount: input.nonRefundableAmount,
+      record_origin: 'recorded',
+      updated_by_admin_id: input.updatedByAdminId,
+      updated_at: updatedAt,
+    }, { onConflict: 'transaction_id' }).select('*').single();
+    if (error || !data) throw new Error(error?.message || 'Unable to save order payment details.');
+    return {
+      transactionId: String(data.transaction_id),
+      paidAmount: Number(data.paid_amount),
+      refundedAmount: Number(data.refunded_amount),
+      nonRefundableAmount: Number(data.non_refundable_amount),
+      origin: data.record_origin as OrderPaymentRecord['origin'],
+      updatedByAdminId: typeof data.updated_by_admin_id === 'string' ? data.updated_by_admin_id : null,
+      updatedAt: String(data.updated_at),
+    };
   }
 
   async listWalkInOrders(input: { search?: string; page?: number; pageSize?: number } = {}) {

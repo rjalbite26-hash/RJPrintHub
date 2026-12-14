@@ -191,6 +191,17 @@ export interface WalkInOrderRecord {
 
 export type OrderTransactionSource = 'online' | 'walk-in' | 'legacy' | 'historical';
 export type OrderTransactionStatus = 'Pending' | 'In Progress' | 'Completed' | 'Cancelled';
+export type OrderPaymentOrigin = 'recorded' | 'legacy_assumed';
+
+export interface OrderPaymentRecord {
+  transactionId: string;
+  paidAmount: number;
+  refundedAmount: number;
+  nonRefundableAmount: number;
+  origin: OrderPaymentOrigin;
+  updatedAt: string;
+  updatedByAdminId: string | null;
+}
 
 /** One normalized order row shared by the admin dashboard, records, and logs. */
 export interface OrderTransactionRecord {
@@ -207,8 +218,12 @@ export interface OrderTransactionRecord {
   quantity: number;
   totalAmount: number | null;
   paymentStatus: WalkInPaymentStatus | null;
-  /** Only populated when a payment amount is actually recorded. */
+  /** Gross amount paid before refunds, or assumed legacy paid amount. */
   paidAmount: number | null;
+  refundedAmount: number;
+  nonRefundableAmount: number;
+  paymentSource: OrderPaymentOrigin | null;
+  revenueAmount: number;
   status: OrderTransactionStatus;
   orderDate: string;
   statusUpdatedAt: string;
@@ -499,6 +514,7 @@ export interface BackendStore {
   deleteAllMessageHistory(): Promise<{ deletedCount: number }>;
   listClients(search?: string): Promise<CustomerRecord[]>;
   listOrderTransactions(): Promise<OrderTransactionRecord[]>;
+  recordOrderPayment(input: Omit<OrderPaymentRecord, 'origin' | 'updatedAt'> & { updatedAt?: string }): Promise<OrderPaymentRecord>;
   listWalkInOrders(input?: { search?: string; page?: number; pageSize?: number }): Promise<{ orders: WalkInOrderRecord[]; total: number }>;
   getWalkInOrderById(id: string): Promise<WalkInOrderRecord | null>;
   createWalkInOrder(input: Omit<WalkInOrderRecord, 'id' | 'referenceCode' | 'createdAt' | 'updatedAt' | 'statusUpdatedAt' | 'completedAt'>): Promise<WalkInOrderRecord>;

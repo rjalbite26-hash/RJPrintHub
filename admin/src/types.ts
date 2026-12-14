@@ -133,6 +133,10 @@ export interface OrderTransactionItem {
   totalAmount: number | null;
   paymentStatus: WalkInPaymentStatus | null;
   paidAmount: number | null;
+  refundedAmount: number;
+  nonRefundableAmount: number;
+  paymentSource: 'recorded' | 'legacy_assumed' | null;
+  revenueAmount: number;
   status: 'Pending' | 'In Progress' | 'Completed' | 'Cancelled';
   orderDate: string;
   statusUpdatedAt: string;

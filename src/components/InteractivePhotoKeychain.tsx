@@ -173,7 +173,7 @@ function drawFrostedAcrylic(context: CanvasRenderingContext2D, width: number, he
   context.restore();
 }
 
-type InsertAppearance = 'smoked-glass' | 'frosted-acrylic' | 'light-print';
+type InsertAppearance = 'smoked-glass' | 'frosted-acrylic' | 'light-print' | 'matte-black';
 
 function drawEmptyInsert(
   context: CanvasRenderingContext2D,
@@ -184,7 +184,20 @@ function drawEmptyInsert(
 ) {
   if (appearance === 'frosted-acrylic') drawFrostedAcrylic(context, width, height);
   else if (appearance === 'smoked-glass') drawSmokedGlass(context, width, height);
-  else {
+  else if (appearance === 'matte-black') {
+    context.clearRect(0, 0, width, height);
+    context.save();
+    context.beginPath();
+    context.roundRect(7, 7, width - 14, height - 14, Math.min(width, height) * cornerRadiusRatio);
+    context.clip();
+    const matte = context.createLinearGradient(0, 0, width * 0.35, height);
+    matte.addColorStop(0, '#17191b');
+    matte.addColorStop(0.52, '#111314');
+    matte.addColorStop(1, '#191b1d');
+    context.fillStyle = matte;
+    context.fillRect(0, 0, width, height);
+    context.restore();
+  } else {
     context.clearRect(0, 0, width, height);
     context.save();
     context.beginPath();
@@ -775,7 +788,7 @@ function createFlexibleMagneticSheet() {
   group.add(body);
 
   const printAspectRatio = FLEXIBLE_SHEET_WIDTH / FLEXIBLE_SHEET_HEIGHT;
-  const frontTexture = createEmptyInsertTexture(printAspectRatio, 'light-print', FLEXIBLE_SHEET_CORNER_RATIO);
+  const frontTexture = createEmptyInsertTexture(printAspectRatio, 'matte-black', FLEXIBLE_SHEET_CORNER_RATIO);
   const frontMaterial = new THREE.MeshBasicMaterial({
     color: '#ffffff',
     map: frontTexture,
@@ -1010,7 +1023,7 @@ export function InteractivePhotoKeychain({
           ? 3 / 5
           : 2.5 / 7.5;
     const appearance: InsertAppearance = modelVariant === 'flexible-sheet'
-      ? 'light-print'
+      ? 'matte-black'
       : modelVariant === 'acrylic-magnet' || modelVariant === 'clear-acrylic'
         ? 'frosted-acrylic'
         : 'smoked-glass';
@@ -1123,7 +1136,7 @@ export function InteractivePhotoKeychain({
       }}
       role="group"
       aria-label={modelVariant === 'flexible-sheet'
-        ? 'Interactive 3D flexible magnetic sheet preview. Drag to rotate and inspect the curved print front and matte black magnetic back; use arrow keys to rotate.'
+        ? 'Interactive 3D flexible magnetic sheet preview. Drag to rotate and inspect the matte black front and magnetic back; use arrow keys to rotate.'
         : modelVariant === 'acrylic-magnet'
           ? 'Interactive 3D clear acrylic magnet preview. Drag to rotate and inspect the full-color front, clear edges, and black magnetic back; use arrow keys to rotate.'
         : modelVariant === 'clear-acrylic'

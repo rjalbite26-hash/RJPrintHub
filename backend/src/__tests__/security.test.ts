@@ -415,6 +415,61 @@ describe('RJ HUB Printing — 12-Case Backend & Admin Security Test Suite', () =
     expect(retained?.customerId).toBeNull();
   });
 
+  it('records payment changes once and synchronizes net revenue across admin views', async () => {
+    const auth = await authenticateOwner(ctx.app, ctx.totpSecret);
+    const session = await ctx.store.findSessionByTokenHash(sha256Hex(auth.session));
+    await ctx.store.updateSession(session!.id, {
+      reauthVerifiedAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+    });
+    const client = await ctx.store.createClient({
+      fullName: 'Revenue Test Customer',
+      contactInfo: '09171234567',
+      notes: '',
+      orderItem: 'Custom print',
+      quantity: 1,
+      totalPrice: 120,
+      orderStatus: 'Done',
+    });
+    const transactionId = `legacy:${client.id}`;
+
+    const notReauthenticated = await request(ctx.app)
+      .patch(`/api/admin/order-transactions/${encodeURIComponent(transactionId)}/payment`)
+      .set('Cookie', [`rjhub_admin_session=${auth.session}`, `rjhub_csrf=${auth.csrf}`])
+      .set('X-CSRF-Token', auth.csrf)
+      .send({ paidAmount: 75, refundedAmount: 15, nonRefundableAmount: 0 });
+    expect(notReauthenticated.status).toBe(403);
+
+    const reauth = await request(ctx.app)
+      .post('/api/admin/auth/reauth')
+      .set('Cookie', [`rjhub_admin_session=${auth.session}`, `rjhub_csrf=${auth.csrf}`])
+      .set('X-CSRF-Token', auth.csrf)
+      .send({ pin: '246810' });
+    expect(reauth.status).toBe(200);
+
+    const saved = await request(ctx.app)
+      .patch(`/api/admin/order-transactions/${encodeURIComponent(transactionId)}/payment`)
+      .set('Cookie', [`rjhub_admin_session=${auth.session}`, `rjhub_csrf=${auth.csrf}`])
+      .set('X-CSRF-Token', auth.csrf)
+      .send({ paidAmount: 75, refundedAmount: 15, nonRefundableAmount: 0 });
+    expect(saved.status).toBe(200);
+    expect(saved.body.transaction).toMatchObject({ paidAmount: 75, refundedAmount: 15, revenueAmount: 60, paymentSource: 'recorded' });
+
+    const dashboard = await request(ctx.app)
+      .get('/api/admin/dashboard')
+      .set('Cookie', [`rjhub_admin_session=${auth.session}`]);
+    expect(dashboard.body.counts.totalRevenuePhp).toBe(60);
+    const transactions = await request(ctx.app)
+      .get('/api/admin/order-transactions?status=All')
+      .set('Cookie', [`rjhub_admin_session=${auth.session}`]);
+    expect(transactions.body.transactions.filter((row: { id: string }) => row.id === transactionId)).toHaveLength(1);
+    expect(transactions.body.transactions.find((row: { id: string }) => row.id === transactionId)?.revenueAmount).toBe(60);
+
+    const records = await request(ctx.app)
+      .get('/api/admin/clients?scope=customer-records')
+      .set('Cookie', [`rjhub_admin_session=${auth.session}`]);
+    expect(records.body.clients.find((row: { fullName: string }) => row.fullName === 'Revenue Test Customer')?.id).toBe(client.id);
+  });
+
   it('7. Applies centralized rate limiting across repeated login and inquiry submissions', async () => {
     for (let i = 0; i < 8; i += 1) {
       await request(ctx.app)

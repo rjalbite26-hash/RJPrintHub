@@ -20,7 +20,7 @@ function isValidSchedule(schedule: ShopHourItem[]): string | null {
   return null;
 }
 
-export function ShopHoursPanel() {
+export function ShopHoursPanel({ active }: { active: boolean }) {
   const cached = getCachedApiResponse<ShopHoursItem>(ENDPOINT);
   const [schedule, setSchedule] = useState<ShopHourItem[]>(cached?.schedule ?? DEFAULT_SCHEDULE);
   const [loaded, setLoaded] = useState(Boolean(cached?.schedule?.length));
@@ -30,6 +30,7 @@ export function ShopHoursPanel() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const dirtyRef = useRef(false);
+  const initialLoadStartedRef = useRef(false);
   const [applyOpeningTime, setApplyOpeningTime] = useState('07:00');
   const [applyClosingTime, setApplyClosingTime] = useState('20:00');
 
@@ -52,9 +53,13 @@ export function ShopHoursPanel() {
   }, []);
 
   useEffect(() => {
-    void load();
+    if (!active) return;
+    if (!initialLoadStartedRef.current) {
+      initialLoadStartedRef.current = true;
+      void load();
+    }
     return startVisiblePolling(() => load(true), 30_000);
-  }, [load]);
+  }, [active, load]);
 
   function updateDay(day: ShopHourDay, patch: Partial<ShopHourItem>) {
     dirtyRef.current = true;

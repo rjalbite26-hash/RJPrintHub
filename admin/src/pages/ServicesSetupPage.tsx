@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react';
-import { Check, ImagePlus, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import { Check, Clock3, ImagePlus, Pencil, Plus, Search, Settings2, Trash2, X } from 'lucide-react';
 import { AdminModal } from '../components/AdminModal';
 import { ShopHoursPanel } from '../components/ShopHoursPanel';
 import { ALL_SERVICES } from '../../../src/data/services';
@@ -90,6 +90,7 @@ function newOrderField(kind: ServiceOrderFieldKind, index: number): ServiceOrder
 }
 
 export function ServicesSetupPage() {
+  const [activeTab, setActiveTab] = useState<'services' | 'shop-hours'>('services');
   const [services, setServices] = useState<ServiceItem[]>(() => {
     const cached = getCachedApiResponse<ServicesPayload>('/api/admin/services');
     return cached ? mergeServices(cached) : [];
@@ -104,6 +105,7 @@ export function ServicesSetupPage() {
   const [processingOptionId, setProcessingOptionId] = useState<string | null>(null);
   const [failedServiceImageSrcs, setFailedServiceImageSrcs] = useState<Set<string>>(() => new Set());
   const serviceLoadVersionRef = useRef(0);
+  const initialServiceLoadStartedRef = useRef(false);
   const editorContentRef = useRef<HTMLDivElement>(null);
   const imagePickerInputRef = useRef<HTMLInputElement>(null);
   const imagePickerTargetRef = useRef<ImagePickerTarget | null>(null);
@@ -135,10 +137,14 @@ export function ServicesSetupPage() {
   }, []);
 
   useEffect(() => {
-    void loadServices();
+    if (activeTab !== 'services') return;
+    if (!initialServiceLoadStartedRef.current) {
+      initialServiceLoadStartedRef.current = true;
+      void loadServices();
+    }
     const stopPolling = startVisiblePolling(() => loadServices(true), 15_000);
     return stopPolling;
-  }, [loadServices]);
+  }, [activeTab, loadServices]);
 
   useEffect(() => {
     function restoreAfterFilePicker() {
@@ -586,6 +592,46 @@ export function ServicesSetupPage() {
         aria-label="Choose an image for the service editor"
         onChange={handleImagePickerChange}
       />
+      <div role="tablist" aria-label="Services setup sections" className="flex gap-2 overflow-x-auto border-b border-[#DCE8ED]">
+        {([
+          { id: 'services', label: 'Services', Icon: Settings2 },
+          { id: 'shop-hours', label: 'Shop Hours', Icon: Clock3 },
+        ] as const).map(({ id, label, Icon }) => (
+          <button
+            key={id}
+            id={`services-setup-tab-${id}`}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === id}
+            aria-controls={`services-setup-panel-${id}`}
+            tabIndex={activeTab === id ? 0 : -1}
+            onClick={() => setActiveTab(id)}
+            onKeyDown={(event) => {
+              if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+              event.preventDefault();
+              const nextTab = event.key === 'Home' ? 'services'
+                : event.key === 'End' ? 'shop-hours'
+                  : event.key === 'ArrowRight' ? (activeTab === 'services' ? 'shop-hours' : 'services')
+                    : (activeTab === 'services' ? 'shop-hours' : 'services');
+              setActiveTab(nextTab);
+              document.getElementById(`services-setup-tab-${nextTab}`)?.focus();
+            }}
+            className={`relative inline-flex min-h-12 shrink-0 items-center gap-2 px-4 text-sm font-semibold transition-colors duration-200 ${activeTab === id ? 'text-[#087fa1]' : 'text-[#667982] hover:text-[#087fa1]'}`}
+          >
+            <Icon className="h-4 w-4" aria-hidden="true" />
+            {label}
+            <span aria-hidden="true" className={`absolute inset-x-3 bottom-0 h-0.5 origin-left rounded-full bg-[#0799bf] transition-transform duration-300 ease-out ${activeTab === id ? 'scale-x-100' : 'scale-x-0'}`} />
+          </button>
+        ))}
+      </div>
+
+      <div
+        id="services-setup-panel-services"
+        role="tabpanel"
+        aria-labelledby="services-setup-tab-services"
+        hidden={activeTab !== 'services'}
+        className="space-y-6"
+      >
       <section className="flex flex-wrap items-center justify-between gap-4">
         <p className="max-w-2xl text-sm text-[#667982]">Manage service details, pricing, reservation fees, and availability shown to customers.</p>
         <div className="flex flex-wrap items-center gap-3">
@@ -610,8 +656,6 @@ export function ServicesSetupPage() {
         </div>
       )}
       {notice && <div role="status" className="rounded-2xl border border-[#CBE2D1] bg-[#EFF7F0] px-4 py-3 text-sm text-[#286047]">{notice}</div>}
-
-      <ShopHoursPanel />
 
       <div className="relative max-w-md">
         <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#858585]" aria-hidden="true" />
@@ -975,6 +1019,16 @@ export function ServicesSetupPage() {
           </form>
         </AdminModal>
       )}
+      </div>
+
+      <div
+        id="services-setup-panel-shop-hours"
+        role="tabpanel"
+        aria-labelledby="services-setup-tab-shop-hours"
+        hidden={activeTab !== 'shop-hours'}
+      >
+        <ShopHoursPanel active={activeTab === 'shop-hours'} />
+      </div>
 
     </div>
   );

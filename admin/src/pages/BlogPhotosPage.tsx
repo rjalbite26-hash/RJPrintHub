@@ -301,7 +301,6 @@ export function BlogPhotosPage() {
         <div>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 id="blog-post-images-heading" className="text-lg font-bold text-[#151515]">Blog Post Images</h2>
               <p className="mt-1 text-sm leading-5 text-[#667982]">Edit post details, preview or replace its image, add a caption, or remove the image. Changes appear on the customer Blog after saving.</p>
             </div>
             <button type="button" onClick={startCreatingPost} disabled={Boolean(editingPostId) || (postsLoading && !cachedPosts)} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-[#087fa1] px-4 text-sm font-semibold text-white hover:bg-[#076d89] disabled:opacity-60"><Plus className="h-4 w-4" aria-hidden="true" />Create blog post</button>

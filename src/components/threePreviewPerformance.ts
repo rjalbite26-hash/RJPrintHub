@@ -10,8 +10,59 @@ export interface PreviewRenderScheduler {
   dispose: () => void;
 }
 
+interface ScheduledPreview {
+  renderFrame: (time: number) => boolean;
+  inViewport: boolean;
+  dirty: boolean;
+  disposed: boolean;
+}
+
+const scheduledPreviews = new Set<ScheduledPreview>();
+let sharedFrame: number | null = null;
+let sharedPageVisible = true;
+let visibilityListenerInstalled = false;
+
+function requestSharedPreviewFrame() {
+  if (sharedFrame !== null || !sharedPageVisible) return;
+  let hasWork = false;
+  for (const preview of scheduledPreviews) {
+    if (!preview.disposed && preview.inViewport && preview.dirty) {
+      hasWork = true;
+      break;
+    }
+  }
+  if (!hasWork) return;
+
+  sharedFrame = window.requestAnimationFrame((time) => {
+    sharedFrame = null;
+    for (const preview of scheduledPreviews) {
+      if (preview.disposed || !preview.inViewport || !preview.dirty) continue;
+      preview.dirty = preview.renderFrame(time);
+    }
+    requestSharedPreviewFrame();
+  });
+}
+
+function installSharedVisibilityListener() {
+  if (visibilityListenerInstalled) return;
+  visibilityListenerInstalled = true;
+  sharedPageVisible = document.visibilityState !== 'hidden';
+  document.addEventListener('visibilitychange', () => {
+    sharedPageVisible = document.visibilityState !== 'hidden';
+    if (sharedPageVisible) {
+      for (const preview of scheduledPreviews) {
+        if (!preview.disposed) preview.dirty = true;
+      }
+      requestSharedPreviewFrame();
+    } else if (sharedFrame !== null) {
+      window.cancelAnimationFrame(sharedFrame);
+      sharedFrame = null;
+    }
+  });
+}
+
 /** Cap canvas resolution for small or resource-constrained devices. */
-export function getInitialPreviewPixelRatio(maxPixelRatio: number) {
+export function getInitialPreviewPixelRatio(maxPixelRatio: number, quality = 1) {
   const nav = navigator as NavigatorWithDeviceHints;
   const isMobile = window.matchMedia('(max-width: 767px)').matches;
   const lowEnd = nav.connection?.saveData
@@ -19,7 +70,15 @@ export function getInitialPreviewPixelRatio(maxPixelRatio: number) {
     || (nav.hardwareConcurrency !== undefined && nav.hardwareConcurrency <= 2);
 
   const deviceCap = lowEnd ? 1 : isMobile ? 1.1 : 1.35;
-  return Math.min(window.devicePixelRatio || 1, maxPixelRatio, deviceCap);
+  return Math.min(window.devicePixelRatio || 1, maxPixelRatio, deviceCap) * quality;
+}
+
+/** Lower the drawing buffer and shadows for visible background cards, then restore them for the active card. */
+export function applyPreviewQuality(renderer: WebGLRenderer, stage: HTMLElement, maxPixelRatio: number, active: boolean) {
+  renderer.setPixelRatio(getInitialPreviewPixelRatio(maxPixelRatio, active ? 1 : 0.62));
+  renderer.shadowMap.enabled = active;
+  const { width, height } = stage.getBoundingClientRect();
+  if (width > 0 && height > 0) renderer.setSize(width, height, false);
 }
 
 /** Return a lower shadow map size on resource-constrained devices. */
@@ -47,15 +106,10 @@ export function getPreviewTextureAnisotropy() {
   return lowEnd ? 2 : 4;
 }
 
-/** Keep the image preview on devices that would struggle with WebGL or need data savings. */
+/** Use the static preview only when the browser has no WebGL API at all. */
 export function shouldUseStaticPreview() {
-  const nav = navigator as NavigatorWithDeviceHints;
-  const veryLowMemory = nav.deviceMemory !== undefined && nav.deviceMemory <= 1;
-  const constrainedDevice = nav.deviceMemory !== undefined
-    && nav.deviceMemory <= 2
-    && nav.hardwareConcurrency !== undefined
-    && nav.hardwareConcurrency <= 4;
-  return Boolean(nav.connection?.saveData || veryLowMemory || constrainedDevice);
+  return typeof WebGLRenderingContext === 'undefined'
+    && typeof WebGL2RenderingContext === 'undefined';
 }
 
 /**
@@ -67,50 +121,34 @@ export function createPreviewRenderScheduler(
   stage: HTMLElement,
   renderFrame: (time: number) => boolean,
 ): PreviewRenderScheduler {
-  let frame: number | null = null;
-  let inViewport = true;
-  let disposed = false;
-  let pageVisible = document.visibilityState !== 'hidden';
-
-  const schedule = () => {
-    if (disposed || !inViewport || !pageVisible || frame !== null) return;
-    frame = window.requestAnimationFrame((time) => {
-      frame = null;
-      if (disposed || !inViewport || !pageVisible) return;
-      if (renderFrame(time)) schedule();
-    });
+  installSharedVisibilityListener();
+  const preview: ScheduledPreview = {
+    renderFrame,
+    inViewport: typeof IntersectionObserver === 'undefined',
+    dirty: false,
+    disposed: false,
   };
-
-  const intersectionObserver = typeof IntersectionObserver === 'undefined'
-    ? null
-    : new IntersectionObserver(([entry]) => {
-      inViewport = Boolean(entry?.isIntersecting);
-      if (inViewport) schedule();
-      else if (frame !== null) {
-        window.cancelAnimationFrame(frame);
-        frame = null;
-      }
-    }, { rootMargin: '0px' });
+  scheduledPreviews.add(preview);
+  const intersectionObserver = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(([entry]) => {
+    preview.inViewport = Boolean(entry?.isIntersecting);
+    if (preview.inViewport) {
+      preview.dirty = true;
+      requestSharedPreviewFrame();
+    }
+  }, { rootMargin: '0px' });
   intersectionObserver?.observe(stage);
 
-  const handleVisibilityChange = () => {
-    pageVisible = document.visibilityState !== 'hidden';
-    if (pageVisible) schedule();
-    else if (frame !== null) {
-      window.cancelAnimationFrame(frame);
-      frame = null;
-    }
-  };
-  document.addEventListener('visibilitychange', handleVisibilityChange);
-
   return {
-    invalidate: schedule,
+    invalidate: () => {
+      if (preview.disposed) return;
+      preview.dirty = true;
+      requestSharedPreviewFrame();
+    },
     dispose: () => {
-      disposed = true;
+      preview.disposed = true;
+      preview.dirty = false;
+      scheduledPreviews.delete(preview);
       intersectionObserver?.disconnect();
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      if (frame !== null) window.cancelAnimationFrame(frame);
-      frame = null;
     },
   };
 }

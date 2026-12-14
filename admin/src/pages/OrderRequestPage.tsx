@@ -177,6 +177,7 @@ export function OrderRequestPage() {
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const [decisionReason, setDecisionReason] = useState('');
   const [decisionResponseId, setDecisionResponseId] = useState('');
+  const [page, setPage] = useState(1);
   const prefetchedRequestRef = useRef<InquiryItem | null>(null);
   const selectedRequestRef = useRef<InquiryItem | null>(selectedRequest);
   selectedRequestRef.current = selectedRequest;
@@ -371,6 +372,14 @@ export function OrderRequestPage() {
     });
   }, [filter, requests, search]);
 
+  const pageSize = 15;
+  const totalPages = Math.max(1, Math.ceil(visibleRequests.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedRequests = useMemo(
+    () => visibleRequests.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [visibleRequests, safePage],
+  );
+
   const attachmentResponses = selectedRequest?.responses.filter((response) =>
     Boolean(response.imageDataUrl) && (response.senderRole === 'customer' || response.adminId === null),
   ) ?? [];
@@ -401,7 +410,7 @@ export function OrderRequestPage() {
     <div className="w-full space-y-6 pb-4">
       <section className="flex justify-end">
         <h1 className="sr-only">Order Requests</h1>
-        <div className="translate-y-1 rounded-2xl border border-[#DCE8ED] bg-[#FFFFFF]/85 px-4 py-3 text-sm text-[#667982]">
+        <div className="rounded-2xl border border-[#DCE8ED] bg-[#FFFFFF]/85 px-4 py-3 text-sm text-[#667982]">
           <span className="font-semibold text-[#151515]">{requests.length}</span> total requests
         </div>
       </section>
@@ -416,6 +425,7 @@ export function OrderRequestPage() {
               type="button"
               onClick={() => {
                 setFilter(card.status);
+                setPage(1);
                 setSearchParams({ status: card.status });
               }}
               aria-pressed={active}
@@ -450,7 +460,10 @@ export function OrderRequestPage() {
             <input
               type="search"
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setPage(1);
+              }}
               placeholder="Search customer, service, or request..."
               aria-label="Search customer requests"
               className="h-10 w-full rounded-full border border-[#DCE8ED] bg-white pl-10 pr-4 text-sm text-[#151515] placeholder:text-[#858585] focus:border-[#0799bf]"
@@ -489,10 +502,10 @@ export function OrderRequestPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F0E6DA]">
-                {visibleRequests.map((request, index) => (
-                  <tr key={request.id} className={`transition-colors ${index === 0 ? 'bg-[#E4F8FC] hover:bg-[#D9F2F8]' : 'hover:bg-[#F5FAFC]'}`}>
+                {pagedRequests.map((request, index) => (
+                  <tr key={request.id} className={`transition-colors ${index === 0 && safePage === 1 ? 'bg-[#E4F8FC] hover:bg-[#D9F2F8]' : 'hover:bg-[#F5FAFC]'}`}>
                     <td className="px-4 py-4">
-                      <span aria-label={`Queue position ${index + 1}`} className="inline-flex h-9 min-w-9 items-center justify-center rounded-full border border-[#BFEAF4] bg-[#E4F8FC] px-2 text-xs font-bold text-[#087fa1] tabular-nums">{index + 1}</span>
+                      <span aria-label={`Queue position ${(safePage - 1) * pageSize + index + 1}`} className="inline-flex h-9 min-w-9 items-center justify-center rounded-full border border-[#BFEAF4] bg-[#E4F8FC] px-2 text-xs font-bold text-[#087fa1] tabular-nums">{(safePage - 1) * pageSize + index + 1}</span>
                     </td>
                     <td className="max-w-[330px] px-5 py-4">
                       <p className="font-semibold text-[#151515]">{serviceLabel(request)}</p>
@@ -534,6 +547,29 @@ export function OrderRequestPage() {
               </tbody>
             </table>
           </div>
+          )}
+          {visibleRequests.length > pageSize && (
+            <div className="flex items-center justify-between border-t border-[#DCE8ED] px-5 py-3 text-xs text-[#667982]">
+              <span>Page {safePage} of {totalPages}</span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="min-h-9 rounded-lg border border-[#DCE8ED] bg-white px-3 font-semibold text-[#151515] hover:bg-[#F5FAFC] disabled:opacity-50"
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="min-h-9 rounded-lg border border-[#DCE8ED] bg-white px-3 font-semibold text-[#151515] hover:bg-[#F5FAFC] disabled:opacity-50"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
           )}
           </>
         )}

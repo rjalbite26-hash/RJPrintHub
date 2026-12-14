@@ -661,6 +661,38 @@
   pointer-events: none;
 }
 
+.interactive-three-placeholder.is-loading::after,
+:is(
+  .interactive-mug__stage,
+  .interactive-board__stage,
+  .interactive-keychain__stage,
+  .interactive-bamboo-brush__stage
+)[data-webgl='loading']::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 24px;
+  height: 24px;
+  border: 2px solid rgb(8 127 161 / 18%);
+  border-top-color: #087fa1;
+  border-radius: 50%;
+  content: '';
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  animation: three-preview-spin .8s linear infinite;
+}
+
+.interactive-three-placeholder.is-loading::after {
+  position: relative;
+  top: auto;
+  left: auto;
+  transform: none;
+}
+
+@keyframes three-preview-spin {
+  to { rotate: 360deg; }
+}
+
 .interactive-three-placeholder__image {
   width: 100%;
   height: 100%;
@@ -1919,9 +1951,14 @@
   }
 
   .bamboo-hairbrush-product-card__actions {
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 6px;
+    grid-template-columns: 1fr;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .bamboo-hairbrush-product-card__actions .mug-product-card__request {
+    width: 100%;
+    justify-self: stretch;
   }
 
   .mug-product-card__request {

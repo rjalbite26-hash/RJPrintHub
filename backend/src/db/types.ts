@@ -1,6 +1,8 @@
 export type AdminRole = 'owner' | 'admin' | 'staff';
 export type InquiryStatus = 'Pending' | 'Answered' | 'Completed' | 'Cancelled';
 export type ClientOrderStatus = 'Pending' | 'Done' | 'Cancelled';
+export type WalkInPaymentStatus = 'Paid' | 'Unpaid' | 'Partially Paid';
+export type WalkInCompletionStatus = 'Pending' | 'In Progress' | 'Completed';
 export type AuthStage = 'password_ok' | 'pin_ok' | 'mfa_verified';
 
 export type ServiceOrderFieldKind = 'select' | 'text' | 'number' | 'checkbox' | 'date' | 'textarea' | 'artwork';
@@ -168,6 +170,83 @@ export interface CustomerRecord {
   updatedAt: string;
 }
 
+export interface WalkInOrderRecord {
+  id: string;
+  referenceCode: string;
+  customerName: string;
+  contactNumber: string;
+  productService: string;
+  quantity: number;
+  totalAmount: number;
+  paymentStatus: WalkInPaymentStatus;
+  orderDate: string;
+  completionStatus: WalkInCompletionStatus;
+  statusUpdatedAt: string;
+  completedAt: string | null;
+  idempotencyKey: string;
+  createdByAdminId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type OrderTransactionSource = 'online' | 'walk-in' | 'legacy' | 'historical';
+export type OrderTransactionStatus = 'Pending' | 'In Progress' | 'Completed' | 'Cancelled';
+
+/** One normalized order row shared by the admin dashboard, records, and logs. */
+export interface OrderTransactionRecord {
+  id: string;
+  source: OrderTransactionSource;
+  customerId: string | null;
+  customerKey?: string;
+  customerName: string;
+  contactInfo: string;
+  customerEmail?: string;
+  serviceId?: string;
+  referenceCode: string;
+  orderItem: string;
+  quantity: number;
+  totalAmount: number | null;
+  paymentStatus: WalkInPaymentStatus | null;
+  /** Only populated when a payment amount is actually recorded. */
+  paidAmount: number | null;
+  status: OrderTransactionStatus;
+  orderDate: string;
+  statusUpdatedAt: string;
+  completedAt: string | null;
+  createdAt: string;
+}
+
+export interface HistoricalOrderRecord {
+  id: string;
+  referenceCode: string;
+  customerKey: string;
+  customerName: string;
+  orderItem: string;
+  quantity: number;
+  totalAmount: number;
+  orderDate: string;
+  status: OrderTransactionStatus;
+  paymentStatus: WalkInPaymentStatus | null;
+  paidAmount: number | null;
+  createdAt: string;
+}
+
+export const SHOP_HOUR_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
+export type ShopHourDayName = (typeof SHOP_HOUR_DAYS)[number];
+
+export interface ShopHourDayRecord {
+  day: ShopHourDayName;
+  isOpen: boolean;
+  openingTime: string;
+  closingTime: string;
+}
+
+export interface ShopHoursRecord {
+  timezone: 'Asia/Manila';
+  schedule: ShopHourDayRecord[];
+  updatedAt: string;
+}
+
 export interface InquiryResponseRecord {
   id: string;
   inquiryId: string;
@@ -263,6 +342,12 @@ export interface ServiceReviewRecord {
   createdAt: string;
 }
 
+export interface ServiceReviewLikeSummary {
+  reviewId: string;
+  likeCount: number;
+  likedByViewer: boolean;
+}
+
 export interface BlogPhotoRecord {
   id: string;
   imageUrl: string;
@@ -302,6 +387,8 @@ export interface BackendStore {
   listBlogPostOverrides(): Promise<BlogPostOverrideRecord[]>;
   saveBlogPostOverride(post: BlogPostOverrideRecord): Promise<BlogPostOverrideRecord>;
   saveServiceOverride(service: ServiceRecord): Promise<void>;
+  getShopHours(): Promise<ShopHoursRecord>;
+  saveShopHours(schedule: ShopHourDayRecord[], updatedByAdminId: string): Promise<ShopHoursRecord>;
   listAdmins(): Promise<AdminRecord[]>;
   listCustomerAccounts(search?: string): Promise<CustomerAccountRecord[]>;
   linkCustomerAccountToCustomer(email: string, customerId: string): Promise<void>;
@@ -411,6 +498,12 @@ export interface BackendStore {
   }): Promise<{ inquiry: InquiryRecord; response: InquiryResponseRecord } | null>;
   deleteAllMessageHistory(): Promise<{ deletedCount: number }>;
   listClients(search?: string): Promise<CustomerRecord[]>;
+  listOrderTransactions(): Promise<OrderTransactionRecord[]>;
+  listWalkInOrders(input?: { search?: string; page?: number; pageSize?: number }): Promise<{ orders: WalkInOrderRecord[]; total: number }>;
+  getWalkInOrderById(id: string): Promise<WalkInOrderRecord | null>;
+  createWalkInOrder(input: Omit<WalkInOrderRecord, 'id' | 'referenceCode' | 'createdAt' | 'updatedAt' | 'statusUpdatedAt' | 'completedAt'>): Promise<WalkInOrderRecord>;
+  updateWalkInOrder(id: string, input: Partial<Pick<WalkInOrderRecord, 'customerName' | 'contactNumber' | 'productService' | 'quantity' | 'totalAmount' | 'paymentStatus' | 'orderDate' | 'completionStatus'>>): Promise<WalkInOrderRecord | null>;
+  deleteWalkInOrder(id: string): Promise<boolean>;
   getClientById(id: string): Promise<CustomerRecord | null>;
   getClientInquiries(clientId: string): Promise<InquiryRecord[]>;
   createClient(input: {
@@ -470,6 +563,8 @@ export interface BackendStore {
     avatarUrl?: string;
   }): Promise<ReviewRecord>;
   listServiceReviews(serviceId?: string): Promise<ServiceReviewRecord[]>;
+  getServiceReviewLikeSummaries(voterHash: string | null): Promise<ServiceReviewLikeSummary[]>;
+  setServiceReviewLike(reviewId: string, voterHash: string, liked: boolean): Promise<ServiceReviewLikeSummary | null>;
   listCustomerServiceReviews(customerAccountId: string): Promise<ServiceReviewRecord[]>;
   getServiceReviewByInquiry(inquiryId: string): Promise<ServiceReviewRecord | null>;
   createServiceReview(input: Omit<ServiceReviewRecord, 'id' | 'createdAt'>): Promise<ServiceReviewRecord>;

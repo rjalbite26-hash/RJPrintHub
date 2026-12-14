@@ -30,7 +30,7 @@ export function SintraProductCard({ active, renderPreview, preloadPreview, onDra
   const [holographic, setHolographic] = useState(false);
   const [holographicIntensity, setHolographicIntensity] = useState(45);
   const previewCaptureRef = useRef<BoardPreviewCaptureRef['current']>(null);
-  const previewStatus = useDeferredPreview(active && renderPreview, preloadPreview, loadInteractiveSintraBoard);
+  const previewStatus = useDeferredPreview(renderPreview, preloadPreview, loadInteractiveSintraBoard);
   const dimensions = orientation === 'portrait' ? '210 × 297 mm' : '297 × 210 mm';
   const orientationLabel = orientation === 'portrait' ? 'Portrait' : 'Landscape';
 
@@ -52,7 +52,7 @@ export function SintraProductCard({ active, renderPreview, preloadPreview, onDra
     <article className="sintra-product-card" aria-label="Custom A4 Sintra board product card">
       <div className="sintra-product-card__preview-wrap">
         {previewStatus === 'ready' ? (
-          <Suspense fallback={<ThreePreviewPlaceholder loading imageSrc="/products/sintra-board-a4-stand.jpg" />}>
+          <Suspense fallback={<ThreePreviewPlaceholder loading imageSrc="/products/sintra-board-a4-stand.jpg" fallbackOnlyOnError />}>
             <InteractiveSintraBoard
               active={active}
               renderPreview={renderPreview}
@@ -66,7 +66,7 @@ export function SintraProductCard({ active, renderPreview, preloadPreview, onDra
             />
           </Suspense>
         ) : (
-          <ThreePreviewPlaceholder loading={previewStatus === 'loading'} error={previewStatus === 'error'} imageSrc="/products/sintra-board-a4-stand.jpg" />
+          <ThreePreviewPlaceholder loading={renderPreview && (previewStatus === 'idle' || previewStatus === 'loading')} error={previewStatus === 'error'} imageSrc="/products/sintra-board-a4-stand.jpg" fallbackOnlyOnError />
         )}
         <span className="mug-product-card__drag-hint" aria-hidden="true">
           Drag to rotate

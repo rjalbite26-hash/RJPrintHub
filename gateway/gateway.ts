@@ -87,6 +87,7 @@ const CACHEABLE_PATHS = new Set([
 const PUBLIC_SERVICE_REVIEWS_KEY = '/api/service-reviews?scope=all';
 const SAFE_RETRY_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const ALLOWED_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+const IDEMPOTENCY_KEY_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REDIS_FIXED_WINDOW_SCRIPT = [
   "local count = redis.call('INCR', KEYS[1])",
   "if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end",
@@ -297,6 +298,12 @@ async function getBackendStates(
 
 export function isSafeToRetry(method: string): boolean {
   return SAFE_RETRY_METHODS.has(method.toUpperCase());
+}
+
+function isIdempotentInquirySubmission(request: Request): boolean {
+  if (request.method.toUpperCase() !== 'POST' || new URL(request.url).pathname !== '/api/inquiries') return false;
+  const key = request.headers.get('idempotency-key')?.trim() ?? '';
+  return IDEMPOTENCY_KEY_PATTERN.test(key);
 }
 
 function effectiveWeights(targets: BackendTarget[], states: Map<string, BackendState>): Map<string, number> {
@@ -706,6 +713,7 @@ export async function handleGateway(
   const invalidRequest = validateTargetRequest(request, settings, requestId);
   if (invalidRequest) return invalidRequest;
   const requestUrl = new URL(request.url);
+  const mayRetry = isSafeToRetry(request.method) || isIdempotentInquirySubmission(request);
   let requestBytes = 0;
   try {
     requestBytes = await bodySize(request);
@@ -714,6 +722,17 @@ export async function handleGateway(
   }
   if (requestBytes > settings.maxRequestBytes) {
     return makeErrorResponse(413, 'The request is larger than the API gateway limit.', requestId);
+  }
+
+  // Inquiry submissions carry a database-enforced idempotency key. Buffer only
+  // retryable request bodies so each backend receives the same bytes on failover.
+  let replayableBody: ArrayBuffer | undefined;
+  if (mayRetry && request.body) {
+    try {
+      replayableBody = await request.clone().arrayBuffer();
+    } catch {
+      return makeErrorResponse(400, 'The request body could not be replayed safely.', requestId);
+    }
   }
 
   const rateLimit = await allowRequest(request, settings, fetcher, now());
@@ -728,7 +747,6 @@ export async function handleGateway(
     if (cached) return toCachedResponse(cached, true, requestId, settings.cacheTtlSeconds);
   }
 
-  const mayRetry = isSafeToRetry(request.method);
   const states = await getBackendStates(settings.targets, settings, fetcher, now());
   const counter = await nextRoundRobinCounter(settings, fetcher, now());
   const orderedCandidates = orderTargets(settings.targets, states, counter, now());
@@ -749,7 +767,7 @@ export async function handleGateway(
         method: request.method,
         headers: backendRequestHeaders(request, requestId, settings.backendSecret),
         ...(request.method !== 'GET' && request.method !== 'HEAD' && request.body
-          ? { body: request.body, duplex: 'half' } as RequestInit
+          ? { body: replayableBody?.slice(0) ?? request.body, duplex: 'half' } as RequestInit
           : {}),
         signal: AbortSignal.timeout(settings.requestTimeoutMs),
         redirect: 'manual',

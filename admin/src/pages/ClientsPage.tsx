@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Download, Eye, FileSpreadsheet, FileText, LockKeyhole, Pencil, Search, X } from 'lucide-react';
 import { AdminModal } from '../components/AdminModal';
+import { WalkInOrdersPanel } from '../components/WalkInOrdersPanel';
 import { apiRequest, getCachedApiResponse, SERVICE_NAMES } from '../lib/api';
-import { exportCustomerRecordsToExcel, exportCustomerRecordsToPdf, type CustomerRecordExportOrderItem, type CustomerRecordExportRow } from '../lib/customerRecordExports';
+import { exportCustomerRecordsToExcel, exportCustomerRecordsToPdf, type CustomerRecordExcelRow, type CustomerRecordExportRow } from '../lib/customerRecordExports';
 import { startVisiblePolling } from '../lib/visiblePolling';
-import type { ClientDetailProfile, ClientItem, InquiryItem } from '../types';
+import type { ClientDetailProfile, ClientItem, InquiryItem, OrderTransactionItem, WalkInOrderItem } from '../types';
 
 function formatRecordDate(value?: string | null): string {
   if (!value) return 'Date unavailable';
@@ -32,6 +33,22 @@ function CustomerRecordAvatar({ fullName, avatarUrl }: { fullName: string; avata
 
 type CustomerDetailTab = 'overview' | 'history';
 type CustomerExportFormat = 'excel' | 'pdf';
+type CustomerSourceFilter = 'all' | 'online' | 'walk-in';
+
+function formatSourceLabel(source: OrderTransactionItem['source']): string {
+  if (source === 'walk-in') return 'Walk-in';
+  if (source === 'historical') return 'Historical';
+  if (source === 'legacy') return 'Legacy';
+  return 'Online';
+}
+
+function customerSourceLabel(client: ClientItem): string {
+  const sourceTypes = client.sourceTypes?.length
+    ? [...new Set(client.sourceTypes)]
+    : client.sourceType ? [client.sourceType] : [];
+  if (sourceTypes.length === 0) return 'Customer';
+  return sourceTypes.map((source) => source === 'walk-in' ? 'Walk-in' : source === 'historical' || source === 'legacy' ? 'Historical' : 'Online').join(' + ');
+}
 
 function localDateKey(value: string | Date): string {
   const date = value instanceof Date ? value : new Date(value);
@@ -55,7 +72,18 @@ function formatDateInput(value: string): string {
   return new Date(year!, month! - 1, day!, 12).toLocaleDateString('en-PH', { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
-async function fetchAllMatchingCustomerRecords(searchValue: string): Promise<ClientItem[]> {
+function formatExportOrderDate(value?: string | null): string {
+  if (!value) return '—';
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  const date = match
+    ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+    : new Date(value);
+  return Number.isNaN(date.getTime())
+    ? '—'
+    : date.toLocaleDateString('en-PH', { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+async function fetchAllMatchingCustomerRecords(searchValue: string, source: CustomerSourceFilter = 'all'): Promise<ClientItem[]> {
   // Keep export requests at the same page size as the visible records table.
   // The backend enriches each page, so asking for 100 at once can time out on
   // production data even though the smaller customer-list requests succeed.
@@ -68,6 +96,7 @@ async function fetchAllMatchingCustomerRecords(searchValue: string): Promise<Cli
       scope: 'customer-records',
       search: searchValue.trim(),
       sort: 'newest',
+      source,
       page: String(page),
       pageSize: String(pageSize),
     });
@@ -80,14 +109,14 @@ async function fetchAllMatchingCustomerRecords(searchValue: string): Promise<Cli
   return clients;
 }
 
-async function fetchCustomerExportOrderItems(clients: ClientItem[]): Promise<Map<string, CustomerRecordExportOrderItem[]>> {
-  const itemsByClient = new Map<string, CustomerRecordExportOrderItem[]>();
+async function fetchCustomerExportRows(clients: ClientItem[]): Promise<CustomerRecordExcelRow[]> {
+  const rows: CustomerRecordExcelRow[] = [];
   const batchSize = 6;
   for (let start = 0; start < clients.length; start += batchSize) {
     const batch = clients.slice(start, start + batchSize);
     const details = await Promise.all(batch.map(async (client) => ({
       client,
-      detail: await apiRequest<{ client: ClientItem; inquiries: InquiryItem[]; profile?: ClientDetailProfile }>(
+      detail: await apiRequest<{ client: ClientItem; inquiries: InquiryItem[]; orders?: OrderTransactionItem[] }>(
         `/api/admin/clients/${encodeURIComponent(client.id)}`,
         { timeoutMs: 45_000 },
       ),
@@ -97,42 +126,21 @@ async function fetchCustomerExportOrderItems(clients: ClientItem[]): Promise<Map
       const completedInquiries = detail.inquiries.filter((inquiry) =>
         inquiry.serviceId !== 'General Inquiry' && (inquiry.status === 'Completed' || Boolean(inquiry.completedAt)),
       );
-      const profile = detail.profile;
-      const customerEmail = profile?.email || completedInquiries.find((inquiry) => inquiry.customerEmail)?.customerEmail || '—';
-      const customerPhone = profile?.phoneNumber || completedInquiries.find((inquiry) => inquiry.customerPhoneNumber)?.customerPhoneNumber || '—';
-      const customerAddress = profile?.addresses?.length
-        ? profile.addresses.map(({ label, address }) => label ? `${label}: ${address}` : address).join('; ')
-        : '—';
-      const completedItems: CustomerRecordExportOrderItem[] = completedInquiries.map((inquiry) => {
+      const completedItems: CustomerRecordExcelRow[] = completedInquiries.map((inquiry) => {
         const serviceName = SERVICE_NAMES[inquiry.serviceId] || inquiry.serviceId;
-        const recordedItem = inquiry.orderItem?.trim();
-        const selectedChoices = Object.values(inquiry.orderFieldAnswers ?? {})
-          .flat()
-          .filter((answer) => answer.value.trim())
-          .map((answer) => `${answer.label}: ${answer.value}`);
-        const serviceItem = [
-          serviceName,
-          recordedItem && recordedItem !== serviceName ? recordedItem : '',
-          ...selectedChoices,
-        ].filter(Boolean).join(' — ');
         const quantity = typeof inquiry.quantity === 'number' && Number.isFinite(inquiry.quantity) && inquiry.quantity > 0
           ? inquiry.quantity
           : 1;
-        const lineTotal = typeof inquiry.totalPrice === 'number' && Number.isFinite(inquiry.totalPrice) && inquiry.totalPrice >= 0
+        const total = typeof inquiry.totalPrice === 'number' && Number.isFinite(inquiry.totalPrice) && inquiry.totalPrice >= 0
           ? inquiry.totalPrice
           : null;
         return {
-          customerName: detail.client.fullName || client.fullName,
-          customerContact: detail.client.contactInfo || client.contactInfo || '—',
-          customerEmail,
-          customerPhone,
-          customerAddress,
-          orderId: inquiry.referenceCode || inquiry.id,
-          orderDate: formatRecordDate(inquiry.submittedAt),
-          serviceItem,
+          name: detail.client.fullName || client.fullName,
+          orderItem: serviceName,
           quantity,
-          pricePerItem: lineTotal === null ? null : lineTotal / quantity,
-          lineTotal,
+          total,
+          orderDate: formatExportOrderDate(inquiry.submittedAt),
+          status: inquiry.status === 'Answered' ? 'In Progress' : inquiry.status,
         };
       });
 
@@ -142,38 +150,52 @@ async function fetchCustomerExportOrderItems(clients: ClientItem[]): Promise<Map
           ? detail.client.totalPrice
           : null;
         completedItems.push({
-          customerName: detail.client.fullName || client.fullName,
-          customerContact: detail.client.contactInfo || client.contactInfo || '—',
-          customerEmail,
-          customerPhone,
-          customerAddress,
-          orderId: detail.client.referenceCode || '—',
-          orderDate: formatRecordDate(detail.client.orderDate || detail.client.statusUpdatedAt || detail.client.createdAt),
-          serviceItem: detail.client.orderItem || '—',
+          name: detail.client.fullName || client.fullName,
+          orderItem: (detail.client.orderItem || '—').split(/\s+[—–|•]\s+/)[0]!.trim() || '—',
           quantity,
-          pricePerItem: lineTotal === null ? null : lineTotal / quantity,
-          lineTotal,
+          total: lineTotal,
+          orderDate: formatExportOrderDate(detail.client.orderDate || detail.client.statusUpdatedAt || detail.client.createdAt),
+          status: 'Completed',
         });
       }
 
-      itemsByClient.set(client.id, completedItems);
+      rows.push(...completedItems);
     }
   }
-  return itemsByClient;
+  return rows;
+}
+
+async function fetchAllMatchingWalkInOrders(searchValue: string): Promise<WalkInOrderItem[]> {
+  const pageSize = 100;
+  const orders: WalkInOrderItem[] = [];
+  let total = 0;
+  let page = 1;
+  do {
+    const query = new URLSearchParams({ search: searchValue.trim(), page: String(page), pageSize: String(pageSize) });
+    const result = await apiRequest<{ orders: WalkInOrderItem[]; total: number }>(`/api/admin/walk-in-orders?${query.toString()}`, { timeoutMs: 45_000 });
+    orders.push(...result.orders);
+    total = result.total;
+    page += 1;
+    if (result.orders.length === 0) break;
+  } while (orders.length < total);
+  return orders;
 }
 
 export function ClientsPage() {
-  const [clients, setClients] = useState<ClientItem[]>(() => getCachedApiResponse<{ clients: ClientItem[]; total: number }>('/api/admin/clients?scope=customer-records&search=&sort=newest&page=1&pageSize=15')?.clients ?? []);
-  const [total, setTotal] = useState(() => getCachedApiResponse<{ clients: ClientItem[]; total: number }>('/api/admin/clients?scope=customer-records&search=&sort=newest&page=1&pageSize=15')?.total ?? 0);
+  const [sourceFilter, setSourceFilter] = useState<CustomerSourceFilter>('all');
+  const initialRecordsPath = '/api/admin/clients?scope=customer-records&search=&sort=newest&source=all&page=1&pageSize=15';
+  const [clients, setClients] = useState<ClientItem[]>(() => getCachedApiResponse<{ clients: ClientItem[]; total: number }>(initialRecordsPath)?.clients ?? []);
+  const [total, setTotal] = useState(() => getCachedApiResponse<{ clients: ClientItem[]; total: number }>(initialRecordsPath)?.total ?? 0);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(() => !getCachedApiResponse('/api/admin/clients?scope=customer-records&search=&sort=newest&page=1&pageSize=15'));
+  const [loading, setLoading] = useState(() => !getCachedApiResponse(initialRecordsPath));
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const [selectedDetail, setSelectedDetail] = useState<{
     client: ClientItem;
     inquiries: InquiryItem[];
+    orders?: OrderTransactionItem[];
     profile?: ClientDetailProfile;
   } | null>(null);
   const [detailTab, setDetailTab] = useState<CustomerDetailTab>('overview');
@@ -195,55 +217,69 @@ export function ClientsPage() {
   const [exportError, setExportError] = useState<string | null>(null);
 
 
-  const customerOrders = selectedDetail?.inquiries
-    .filter((inquiry) => inquiry.serviceId !== 'General Inquiry') ?? [];
-  const completedHistory = customerOrders.filter((inquiry) =>
-    inquiry.status === 'Completed' || Boolean(inquiry.completedAt),
-  );
-  const hasLegacyCompletedOrder = completedHistory.length === 0 && selectedDetail?.client.orderStatus === 'Done';
+  const customerOrders: OrderTransactionItem[] = selectedDetail?.orders ?? (selectedDetail?.inquiries ?? [])
+    .filter((inquiry) => inquiry.serviceId !== 'General Inquiry')
+    .map((inquiry) => ({
+      id: `online:${inquiry.id}`,
+      source: 'online',
+      customerId: inquiry.customerId,
+      customerName: inquiry.customerNameSnapshot,
+      contactInfo: inquiry.customerContactSnapshot,
+      customerEmail: inquiry.customerEmail,
+      serviceId: inquiry.serviceId,
+      referenceCode: inquiry.referenceCode,
+      orderItem: inquiry.orderItem || SERVICE_NAMES[inquiry.serviceId] || inquiry.serviceId,
+      quantity: inquiry.quantity ?? 1,
+      totalAmount: typeof inquiry.totalPrice === 'number' ? inquiry.totalPrice : null,
+      paymentStatus: null,
+      paidAmount: null,
+      status: inquiry.status === 'Answered' ? 'In Progress' : inquiry.status,
+      orderDate: inquiry.submittedAt,
+      statusUpdatedAt: inquiry.updatedAt,
+      completedAt: inquiry.completedAt ?? null,
+      createdAt: inquiry.submittedAt,
+    }));
+  const completedHistory = customerOrders.filter((order) => order.status === 'Completed');
+  const hasLegacyCompletedOrder = !selectedDetail?.orders && completedHistory.length === 0 && selectedDetail?.client.orderStatus === 'Done';
   const historyCount = customerOrders.length + (hasLegacyCompletedOrder ? 1 : 0);
   const mostRecentOrder = [...customerOrders].sort((first, second) =>
-    new Date(second.submittedAt).getTime() - new Date(first.submittedAt).getTime(),
+    new Date(second.orderDate).getTime() - new Date(first.orderDate).getTime(),
   )[0];
-  const hasSpentData = completedHistory.some((inquiry) => typeof inquiry.totalPrice === 'number') ||
-    (hasLegacyCompletedOrder && typeof selectedDetail?.client.totalPrice === 'number');
-  const totalSpent = completedHistory.reduce((sum, inquiry) => sum + (inquiry.totalPrice ?? 0), 0) +
-    (hasLegacyCompletedOrder ? selectedDetail?.client.totalPrice ?? 0 : 0);
+  const paidHistory = customerOrders.filter((order) => typeof order.paidAmount === 'number');
+  const hasSpentData = paidHistory.length > 0;
+  const totalSpent = paidHistory.reduce((sum, order) => sum + (order.paidAmount ?? 0), 0);
   const detailProfile = selectedDetail?.profile;
   const detailStatus = detailLoading && !detailProfile
     ? 'Loading'
     : detailProfile?.accountStatus ?? (detailError ? 'Unavailable' : 'Guest');
 
-  function renderCustomerOrder(inquiry: InquiryItem) {
-    const serviceName = SERVICE_NAMES[inquiry.serviceId] || inquiry.serviceId;
-    const statusText = inquiry.status === 'Answered'
-      ? 'Processing'
-      : inquiry.status === 'Cancelled'
-        ? 'Canceled'
-        : inquiry.status;
-    const statusClass = inquiry.status === 'Completed'
+  function renderCustomerOrder(order: OrderTransactionItem) {
+    const serviceName = order.serviceId ? SERVICE_NAMES[order.serviceId] || order.serviceId : order.orderItem;
+    const statusText = order.status === 'Cancelled' ? 'Canceled' : order.status;
+    const statusClass = order.status === 'Completed'
       ? 'border-[#C8DDCB] bg-[#E6F0E5] text-[#356348]'
-      : inquiry.status === 'Cancelled'
+      : order.status === 'Cancelled'
         ? 'border-[#F2C5B9] bg-[#FFF0EA] text-[#A63A27]'
-        : inquiry.status === 'Answered'
+        : order.status === 'In Progress'
           ? 'border-[#BDD5E9] bg-[#DCEAF5] text-[#3D6788]'
           : 'border-[#F1D89E] bg-[#FCEBC5] text-[#896613]';
     return (
-      <li key={inquiry.id} className="rounded-xl border border-[#DCE8ED] bg-white p-3 text-sm">
+      <li key={order.id} className="rounded-xl border border-[#DCE8ED] bg-white p-3 text-sm">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <p className="text-xs font-semibold text-[#667982]">
-              {inquiry.referenceCode} · {serviceName}
+              {order.referenceCode} · {formatSourceLabel(order.source)}
             </p>
-            {inquiry.orderItem && <p className="mt-1 font-semibold text-[#151515]">{inquiry.orderItem}</p>}
+            <p className="mt-1 font-semibold text-[#151515]">{order.orderItem || serviceName}</p>
           </div>
           <span className={`inline-flex shrink-0 rounded-full border px-2.5 py-1 text-xs font-semibold ${statusClass}`}>{statusText}</span>
         </div>
         <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-[#F0F5F7] pt-3 text-sm sm:grid-cols-4">
-          <div><dt className="text-xs text-[#667982]">Order date</dt><dd className="mt-1 font-medium text-[#151515]">{formatRecordDate(inquiry.submittedAt)}</dd></div>
+          <div><dt className="text-xs text-[#667982]">Order date</dt><dd className="mt-1 font-medium text-[#151515]">{formatRecordDate(order.orderDate)}</dd></div>
           <div><dt className="text-xs text-[#667982]">Service</dt><dd className="mt-1 font-medium text-[#151515]">{serviceName}</dd></div>
-          <div><dt className="text-xs text-[#667982]">Quantity</dt><dd className="mt-1 font-medium text-[#151515]">{inquiry.quantity ?? 1}</dd></div>
-          <div><dt className="text-xs text-[#667982]">Amount</dt><dd className="mt-1 font-semibold text-[#087fa1]">{typeof inquiry.totalPrice === 'number' ? formatRecordAmount(inquiry.totalPrice) : 'Unavailable'}</dd></div>
+          <div><dt className="text-xs text-[#667982]">Quantity</dt><dd className="mt-1 font-medium text-[#151515]">{order.quantity}</dd></div>
+          <div><dt className="text-xs text-[#667982]">Amount</dt><dd className="mt-1 font-semibold text-[#087fa1]">{typeof order.totalAmount === 'number' ? formatRecordAmount(order.totalAmount) : 'Unavailable'}</dd></div>
+          {order.paymentStatus && <div><dt className="text-xs text-[#667982]">Payment</dt><dd className="mt-1 font-medium text-[#151515]">{order.paymentStatus}{typeof order.paidAmount === 'number' ? ` · ${formatRecordAmount(order.paidAmount)} paid` : ''}</dd></div>}
         </dl>
       </li>
     );
@@ -254,6 +290,7 @@ export function ClientsPage() {
       scope: 'customer-records',
       search: search.trim(),
       sort: 'newest',
+      source: sourceFilter,
       page: String(page),
       pageSize: '15',
     });
@@ -278,7 +315,7 @@ export function ClientsPage() {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [search, page]);
+  }, [search, page, sourceFilter]);
 
   useEffect(() => {
     void loadClients();
@@ -290,7 +327,7 @@ export function ClientsPage() {
     if (!clientId) return;
     let active = true;
     const refreshSelectedDetail = async () => {
-      const data = await apiRequest<{ client: ClientItem; inquiries: InquiryItem[]; profile?: ClientDetailProfile }>(
+      const data = await apiRequest<{ client: ClientItem; inquiries: InquiryItem[]; orders?: OrderTransactionItem[]; profile?: ClientDetailProfile }>(
         `/api/admin/clients/${encodeURIComponent(clientId)}`,
       );
       if (active) setSelectedDetail((current) => current?.client.id === clientId ? data : current);
@@ -304,9 +341,9 @@ export function ClientsPage() {
     setDetailTab('overview');
     setDetailLoading(true);
     const rowClient = clients.find((client) => client.id === id);
-    if (rowClient) setSelectedDetail({ client: rowClient, inquiries: [] });
+    if (rowClient) setSelectedDetail({ client: rowClient, inquiries: [], orders: [] });
     try {
-      const data = await apiRequest<{ client: ClientItem; inquiries: InquiryItem[]; profile?: ClientDetailProfile }>(
+      const data = await apiRequest<{ client: ClientItem; inquiries: InquiryItem[]; orders?: OrderTransactionItem[]; profile?: ClientDetailProfile }>(
         `/api/admin/clients/${encodeURIComponent(id)}`,
       );
       setSelectedDetail(data);
@@ -382,7 +419,54 @@ export function ClientsPage() {
 
     setExportingRecords(true);
     try {
-      const matchingClients = await fetchAllMatchingCustomerRecords(search);
+      const searchNote = search.trim() ? `Search: ${search.trim().slice(0, 80)}` : 'Search: all customers';
+      const dateNote = exportAllRecords
+        ? 'Date added: all dates'
+        : `Date added: ${formatDateInput(exportStartDate)} to ${formatDateInput(exportEndDate)}`;
+      const subtitle = `${dateNote} | ${searchNote}`;
+      const today = localDateKey(new Date()) || 'today';
+      const dateRange = exportAllRecords ? 'all-dates' : `${exportStartDate}_to_${exportEndDate}`;
+      const fileName = `customer-records_${dateRange}_${today}.${exportFormat === 'excel' ? 'xlsx' : 'pdf'}`;
+
+      if (exportFormat === 'excel') {
+        const [matchingClients, matchingWalkIns] = await Promise.all([
+          fetchAllMatchingCustomerRecords(search, 'online'),
+          fetchAllMatchingWalkInOrders(search),
+        ]);
+        const filteredClients = exportAllRecords
+          ? matchingClients
+          : matchingClients.filter((client) => {
+              const addedDate = localDateKey(client.createdAt);
+              return addedDate && addedDate >= exportStartDate && addedDate <= exportEndDate;
+            });
+        const filteredWalkIns = exportAllRecords
+          ? matchingWalkIns
+          : matchingWalkIns.filter((order) => {
+              const addedDate = localDateKey(order.createdAt);
+              return addedDate && addedDate >= exportStartDate && addedDate <= exportEndDate;
+            });
+        const onlineRows = await fetchCustomerExportRows(filteredClients);
+        const walkInRows: CustomerRecordExcelRow[] = filteredWalkIns.map((order) => ({
+          name: order.customerName,
+          orderItem: order.productService,
+          quantity: order.quantity,
+          total: order.totalAmount,
+          orderDate: formatExportOrderDate(order.orderDate),
+          status: order.completionStatus,
+        }));
+        const rows = [...onlineRows, ...walkInRows];
+        if (rows.length === 0) {
+          setExportError('No customer records match the current search and date range.');
+          return;
+        }
+
+        exportCustomerRecordsToExcel(rows, subtitle, fileName);
+        setExportDialogOpen(false);
+        setNotice(`Exported ${rows.length} customer ${rows.length === 1 ? 'record' : 'records'} to Excel.`);
+        return;
+      }
+
+      const matchingClients = await fetchAllMatchingCustomerRecords(search, 'online');
       const filteredClients = exportAllRecords
         ? matchingClients
         : matchingClients.filter((client) => {
@@ -394,10 +478,10 @@ export function ClientsPage() {
         return;
       }
 
-      let rows: CustomerRecordExportRow[] = filteredClients.map((client) => ({
+      const rows: CustomerRecordExportRow[] = filteredClients.map((client) => ({
         name: client.fullName,
         contact: client.contactInfo || '—',
-        completedOrders: client.completedOrderCount ?? 1,
+        completedOrders: client.completedOrderCount ?? 0,
         latestCompletion: client.latestCompletedAt
           ? formatRecordDate(client.latestCompletedAt)
           : client.statusUpdatedAt
@@ -405,27 +489,11 @@ export function ClientsPage() {
             : 'Date unavailable',
         dateAdded: formatRecordDate(client.createdAt),
       }));
-      if (exportFormat === 'excel') {
-        const orderItemsByClient = await fetchCustomerExportOrderItems(filteredClients);
-        rows = rows.map((row, index) => ({
-          ...row,
-          orderItems: orderItemsByClient.get(filteredClients[index]!.id) ?? [],
-        }));
-      }
-      const searchNote = search.trim() ? `Search: ${search.trim().slice(0, 80)}` : 'Search: all customers';
-      const dateNote = exportAllRecords
-        ? 'Date added: all dates'
-        : `Date added: ${formatDateInput(exportStartDate)} to ${formatDateInput(exportEndDate)}`;
-      const subtitle = `${dateNote} | ${searchNote}`;
-      const today = localDateKey(new Date()) || 'today';
-      const dateRange = exportAllRecords ? 'all-dates' : `${exportStartDate}_to_${exportEndDate}`;
-      const fileName = `customer-records_${dateRange}_${today}.${exportFormat === 'excel' ? 'xlsx' : 'pdf'}`;
 
-      if (exportFormat === 'excel') exportCustomerRecordsToExcel(rows, subtitle, fileName);
-      else exportCustomerRecordsToPdf(rows, subtitle, fileName);
+      exportCustomerRecordsToPdf(rows, subtitle, fileName);
 
       setExportDialogOpen(false);
-      setNotice(`Exported ${rows.length} customer ${rows.length === 1 ? 'record' : 'records'} to ${exportFormat === 'excel' ? 'Excel' : 'PDF'}.`);
+      setNotice(`Exported ${rows.length} customer ${rows.length === 1 ? 'record' : 'records'} to PDF.`);
     } catch (err) {
       setExportError(err instanceof Error ? err.message : 'Unable to export customer records. Please try again.');
     } finally {
@@ -440,16 +508,16 @@ export function ClientsPage() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
         <div>
           <h1 className="text-3xl font-bold tracking-tight text-[#151515]">Customer Records</h1>
-          <p className="mt-1 max-w-2xl text-sm text-[#667982]">This section contains customers with at least one completed order. Open a record to review its completed-order history.</p>
+          <p className="mt-1 max-w-2xl text-sm text-[#667982]">All customers with recorded online, walk-in, and historical orders appear here. Open a record to review the complete order history.</p>
         </div>
-        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+        {sourceFilter === 'online' && <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
           <button type="button" onClick={() => openExportDialog('excel')} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-[#BFEAF4] bg-[#F0FBFD] px-4 text-sm font-semibold text-[#087fa1] hover:bg-[#E4F8FC] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0799bf] sm:whitespace-nowrap">
             <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />Export to Excel
           </button>
           <button type="button" onClick={() => openExportDialog('pdf')} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-[#DCE8ED] bg-white px-4 text-sm font-semibold text-[#536F79] hover:bg-[#F5FAFC] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0799bf] sm:whitespace-nowrap">
             <FileText className="h-4 w-4" aria-hidden="true" />Export to PDF
           </button>
-        </div>
+        </div>}
       </div>
 
       {error && (
@@ -459,6 +527,18 @@ export function ClientsPage() {
         </div>
       )}
       {notice && <div role="status" className="rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-3 text-sm text-[#166534]">{notice}</div>}
+
+      <div aria-label="Filter customer records" className="inline-flex flex-wrap gap-1 rounded-xl border border-[#DCE8ED] bg-[#F5FAFC] p-1">
+        {([
+          ['all', 'All Customers'],
+          ['online', 'Online Customers'],
+          ['walk-in', 'Walk-in Customers'],
+        ] as const).map(([value, label]) => (
+          <button key={value} type="button" aria-pressed={sourceFilter === value} onClick={() => { setSourceFilter(value); setPage(1); }} className={`min-h-10 rounded-lg px-3 text-sm font-semibold transition-colors ${sourceFilter === value ? 'bg-white text-[#087fa1] shadow-sm' : 'text-[#667982] hover:bg-white/70'}`}>
+            {label}
+          </button>
+        ))}
+      </div>
 
       <div className="relative max-w-md">
         <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#858585]" />
@@ -475,8 +555,8 @@ export function ClientsPage() {
         />
       </div>
 
-      {/* Completed customer history table */}
-      <div className="w-full overflow-x-auto overscroll-x-contain rounded-2xl border border-[#DCE8ED] bg-white" role="region" aria-label="Completed customer records table; scroll horizontally on small screens" tabIndex={0}>
+      {/* One row per reliable customer identity, including online, walk-in, and historical orders. */}
+      <div className="w-full overflow-x-auto overscroll-x-contain rounded-2xl border border-[#DCE8ED] bg-white" role="region" aria-label="Customer records table; scroll horizontally on small screens" tabIndex={0}>
         <table className="w-full min-w-[760px] text-left text-sm">
           <thead className="border-b border-[#F5FAFC] text-xs font-semibold text-[#667982]">
             <tr>
@@ -489,13 +569,13 @@ export function ClientsPage() {
           </thead>
           <tbody className="divide-y divide-[#F5FAFC]">
             {loading ? (
-              <tr><td colSpan={5} className="px-5 py-16 text-center text-base text-[#667982]">Loading completed customer records…</td></tr>
+              <tr><td colSpan={5} className="px-5 py-16 text-center text-base text-[#667982]">Loading customer records…</td></tr>
             ) : error && clients.length === 0 ? (
               <tr><td colSpan={5} className="px-5 py-16 text-center text-base text-[#667982]">Customer records could not be loaded.</td></tr>
             ) : clients.length === 0 ? (
               <tr>
                 <td colSpan={5} className="px-5 py-16 text-center text-base text-[#667982]">
-                  No customers have completed an order yet.
+                  No customers match this filter and search.
                 </td>
               </tr>
             ) : (
@@ -515,29 +595,30 @@ export function ClientsPage() {
                   >
                     <td className="px-4 py-3.5">
                       <p className="font-semibold text-[#151515]">{client.fullName}</p>
+                      <p className="mt-0.5 text-xs text-[#667982]">{customerSourceLabel(client)}</p>
                     </td>
                     <td className="px-4 py-3.5 text-sm text-[#536F79]">{client.contactInfo || '—'}</td>
-                    <td className="px-4 py-3.5"><span className="inline-flex rounded-full bg-[#EAF5EC] px-2.5 py-1 text-xs font-semibold text-[#356348]">{client.completedOrderCount ?? 1} {(client.completedOrderCount ?? 1) === 1 ? 'order' : 'orders'}</span></td>
-                    <td className="px-4 py-3.5 text-xs text-[#667982] tabular-nums">{client.latestCompletedAt ? formatRecordDate(client.latestCompletedAt) : client.statusUpdatedAt ? formatRecordDate(client.statusUpdatedAt) : 'Date unavailable'}</td>
+                    <td className="px-4 py-3.5"><span className="inline-flex rounded-full bg-[#EAF5EC] px-2.5 py-1 text-xs font-semibold text-[#356348]">{client.completedOrderCount ?? 0} {(client.completedOrderCount ?? 0) === 1 ? 'order' : 'orders'}</span></td>
+                    <td className="px-4 py-3.5 text-xs text-[#667982] tabular-nums">{client.latestCompletedAt ? formatRecordDate(client.latestCompletedAt) : '—'}</td>
                     <td className="px-4 py-3.5 text-right" onClick={(e) => e.stopPropagation()}>
                       <div className="inline-flex items-center justify-end gap-1">
-                        <button type="button" onClick={() => void inspectClient(client.id)} aria-label={`View ${client.fullName} completed order history`} className="rounded-lg p-2 text-[#087fa1] hover:bg-[#E4F8FC] cursor-pointer"><Eye className="h-4 w-4" /></button>
-                        <button
+                        <button type="button" onClick={() => void inspectClient(client.id)} aria-label={`View ${client.fullName} order history`} className="rounded-lg p-2 text-[#087fa1] hover:bg-[#E4F8FC] cursor-pointer"><Eye className="h-4 w-4" /></button>
+                        {!client.id.startsWith('record:') && <button
                           type="button"
                           onClick={() => openForm(client)}
                           aria-label={`Edit profile for ${client.fullName}`}
                           className="rounded-lg p-2 text-[#667982] hover:bg-[#F5FAFC] hover:text-[#151515] active:bg-[#E4F8FC] active:text-[#0799bf] cursor-pointer"
                         >
                           <Pencil className="h-4 w-4" />
-                        </button>
-                        <span
+                        </button>}
+                        {(client.completedOrderCount ?? 0) > 0 && <span
                           title="Customer records with completed orders are retained so their history stays linked."
                           aria-label={`Completed order history retained for ${client.fullName}`}
                           className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-[11px] font-medium text-[#667982]"
                         >
                           <LockKeyhole className="h-4 w-4" aria-hidden="true" />
                           <span>History retained</span>
-                        </span>
+                        </span>}
                       </div>
                     </td>
                   </tr>
@@ -573,6 +654,7 @@ export function ClientsPage() {
           </div>
         )}
       </div>
+      {sourceFilter !== 'online' && <WalkInOrdersPanel visible search={search} onNotice={setNotice} />}
 
       {/* Customer Record Detail Panel */}
       {selectedDetail && (
@@ -583,7 +665,7 @@ export function ClientsPage() {
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 id="client-history-title" className="truncate text-lg font-bold text-[#151515] sm:text-xl">{selectedDetail.client.fullName}</h2>
-                  <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${detailStatus === 'Verified' ? 'bg-[#EAF5EC] text-[#356348]' : detailStatus === 'Unverified' ? 'bg-[#FFF7E8] text-[#9A6700]' : 'bg-[#EAF2F5] text-[#526B78]'}`}>{detailStatus}</span>
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${detailStatus === 'Verified' ? 'bg-[#EAF5EC] text-[#356348]' : detailStatus === 'Unverified' ? 'bg-[#FFF7E8] text-[#9A6700]' : detailStatus === 'Walk-in' ? 'bg-[#E4F8FC] text-[#087fa1]' : 'bg-[#EAF2F5] text-[#526B78]'}`}>{detailStatus === 'Walk-in' ? 'Walk-in Customer' : detailStatus}</span>
                 </div>
                 <p className="mt-0.5 text-xs text-[#667982] sm:text-sm">Customer since {formatRecordDate(detailProfile?.accountCreatedAt ?? selectedDetail.client.createdAt)}</p>
               </div>

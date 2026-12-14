@@ -80,13 +80,71 @@ export interface ClientItem {
   referenceCode?: string | null;
   completedOrderCount?: number;
   latestCompletedAt?: string;
+  sourceType?: 'online' | 'walk-in' | 'historical';
+  sourceTypes?: Array<'online' | 'walk-in' | 'historical' | 'legacy'>;
+}
+
+export type WalkInPaymentStatus = 'Paid' | 'Unpaid' | 'Partially Paid';
+export type WalkInCompletionStatus = 'Pending' | 'In Progress' | 'Completed';
+export type ShopHourDay = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday' | 'Sunday';
+
+export interface ShopHourItem {
+  day: ShopHourDay;
+  isOpen: boolean;
+  openingTime: string;
+  closingTime: string;
+}
+
+export interface ShopHoursItem {
+  timezone: 'Asia/Manila';
+  schedule: ShopHourItem[];
+  updatedAt: string;
+}
+
+export interface WalkInOrderItem {
+  id: string;
+  referenceCode: string;
+  customerName: string;
+  contactNumber: string;
+  productService: string;
+  quantity: number;
+  totalAmount: number;
+  paymentStatus: WalkInPaymentStatus;
+  orderDate: string;
+  completionStatus: WalkInCompletionStatus;
+  statusUpdatedAt: string;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrderTransactionItem {
+  id: string;
+  source: 'online' | 'walk-in' | 'legacy' | 'historical';
+  customerId: string | null;
+  customerKey?: string;
+  customerName: string;
+  contactInfo: string;
+  customerEmail?: string;
+  serviceId?: string;
+  referenceCode: string;
+  orderItem: string;
+  quantity: number;
+  totalAmount: number | null;
+  paymentStatus: WalkInPaymentStatus | null;
+  paidAmount: number | null;
+  status: 'Pending' | 'In Progress' | 'Completed' | 'Cancelled';
+  orderDate: string;
+  statusUpdatedAt: string;
+  completedAt: string | null;
+  createdAt: string;
 }
 
 export interface ClientDetailProfile {
   email?: string;
   phoneNumber?: string;
   avatarUrl?: string;
-  accountStatus: 'Verified' | 'Unverified' | 'Guest';
+  accountStatus: 'Verified' | 'Unverified' | 'Guest' | 'Walk-in' | 'Historical';
   accountCreatedAt?: string;
   addresses: Array<{ label: string; address: string }>;
 }
@@ -126,10 +184,11 @@ export interface DashboardPayload {
   };
   dailyVolume: Array<{ date: string; label: string; count: number }>;
   chartSeries?: {
-    daily: Array<{ label: string; incoming: number; resolved: number; completed?: number }>;
-    weekly: Array<{ label: string; incoming: number; resolved: number; completed?: number }>;
-    monthly: Array<{ label: string; incoming: number; resolved: number; completed?: number }>;
+    daily: Array<{ label: string; incoming: number; resolved: number; completed?: number; revenue?: number }>;
+    weekly: Array<{ label: string; incoming: number; resolved: number; completed?: number; revenue?: number }>;
+    monthly: Array<{ label: string; incoming: number; resolved: number; completed?: number; revenue?: number }>;
   };
   serviceDemand: Array<{ serviceId: string; serviceName: string; count: number }>;
+  recentTransactions?: OrderTransactionItem[];
   recentInquiries: InquiryItem[];
 }

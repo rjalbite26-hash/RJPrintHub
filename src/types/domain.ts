@@ -107,6 +107,8 @@ export interface ServiceReview {
   photoUrls: string[];
   verifiedPurchase: boolean;
   createdAt: string;
+  likeCount?: number;
+  likedByViewer?: boolean;
 }
 
 export interface Customer {

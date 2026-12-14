@@ -27,7 +27,7 @@ export function PhotoKeychainProductCard({ active, renderPreview, preloadPreview
   const [artwork, setArtwork] = useState<string | null>(null);
   const [adjustment, setAdjustment] = useState(DEFAULT_ADJUSTMENT);
   const previewCaptureRef = useRef<KeychainPreviewCaptureRef['current']>(null);
-  const previewStatus = useDeferredPreview(active && renderPreview, preloadPreview, loadInteractivePhotoKeychain);
+  const previewStatus = useDeferredPreview(renderPreview, preloadPreview, loadInteractivePhotoKeychain);
 
   const requestKeychain = () => {
     const preview = previewCaptureRef.current?.();
@@ -47,7 +47,7 @@ export function PhotoKeychainProductCard({ active, renderPreview, preloadPreview
     <article className="keychain-product-card" aria-label="Custom photo keychain product card">
       <div className="keychain-product-card__preview-wrap">
         {previewStatus === 'ready' ? (
-          <Suspense fallback={<ThreePreviewPlaceholder loading imageSrc="/services/custom-keychains.jpg" />}>
+          <Suspense fallback={<ThreePreviewPlaceholder loading imageSrc="/services/custom-keychains.jpg" fallbackOnlyOnError />}>
             <InteractivePhotoKeychain
               active={active}
               renderPreview={renderPreview}
@@ -58,7 +58,7 @@ export function PhotoKeychainProductCard({ active, renderPreview, preloadPreview
             />
           </Suspense>
         ) : (
-          <ThreePreviewPlaceholder loading={previewStatus === 'loading'} error={previewStatus === 'error'} imageSrc="/services/custom-keychains.jpg" />
+          <ThreePreviewPlaceholder loading={renderPreview && (previewStatus === 'idle' || previewStatus === 'loading')} error={previewStatus === 'error'} imageSrc="/services/custom-keychains.jpg" fallbackOnlyOnError />
         )}
         <span className="mug-product-card__drag-hint" aria-hidden="true">
           Drag to rotate

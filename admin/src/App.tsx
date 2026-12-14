@@ -8,6 +8,7 @@ const ClientsPage = lazy(() => import('./pages/ClientsPage').then((module) => ({
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then((module) => ({ default: module.DashboardPage })));
 const BlogPhotosPage = lazy(() => import('./pages/BlogPhotosPage').then((module) => ({ default: module.BlogPhotosPage })));
 const LoginPage = lazy(() => import('./pages/LoginPage').then((module) => ({ default: module.LoginPage })));
+const LogsPage = lazy(() => import('./pages/LogsPage').then((module) => ({ default: module.LogsPage })));
 const MessagesPage = lazy(() => import('./pages/MessagesPage').then((module) => ({ default: module.MessagesPage })));
 const OrderRequestPage = lazy(() => import('./pages/OrderRequestPage').then((module) => ({ default: module.OrderRequestPage })));
 const ServicesSetupPage = lazy(() => import('./pages/ServicesSetupPage').then((module) => ({ default: module.ServicesSetupPage })));
@@ -55,6 +56,7 @@ export function App() {
           <Route path="/messages" element={loadRoute(<MessagesPage />)} />
           <Route path="/order-request" element={loadRoute(<OrderRequestPage />)} />
           <Route path="/clients" element={loadRoute(<ClientsPage />)} />
+          <Route path="/logs" element={loadRoute(<LogsPage />)} />
           <Route path="/users" element={loadRoute(<UserManagementPage />)} />
           <Route path="/sessions" element={<Navigate to="/settings?tab=sessions" replace />} />
           <Route path="/settings" element={loadRoute(<SettingsPage />)} />

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Check, ChevronDown, ClipboardList, KeyRound, Languages, MapPin, MessageSquare, Settings, Trash2, User } from 'lucide-react';
+import { Check, ChevronDown, ClipboardList, KeyRound, Languages, MapPin, Settings, Trash2, User } from 'lucide-react';
 import { useAppStore } from '../context/AppStoreContext';
 import { useLanguage } from '../context/LanguageContext';
 import { BrandLogo } from './BrandLogo';
@@ -54,11 +54,11 @@ function notificationSeenKey(email: string) {
 export function PublicLayout() {
   const { language, setLanguage, t } = useLanguage();
   const [headerHidden, setHeaderHidden] = useState(false);
+  const [mobileNavFocused, setMobileNavFocused] = useState(false);
   const [favoritesOpen, setFavoritesOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const notificationButtonRef = useRef<HTMLButtonElement>(null);
   const [notificationsSeenAt, setNotificationsSeenAt] = useState(0);
-  const [chatUnreadCount, setChatUnreadCount] = useState(0);
   const [isMobileLayout, setIsMobileLayout] = useState(() =>
     typeof window !== 'undefined'
       && typeof window.matchMedia === 'function'
@@ -361,26 +361,29 @@ export function PublicLayout() {
         {t('Skip to content')}
       </a>
       <header className={`sticky top-0 z-40 bg-transparent py-3.5 transition-transform duration-300 ease-out motion-reduce:transition-none focus-within:translate-y-0 ${headerHidden ? '-translate-y-full' : 'translate-y-0'}`}>
-        <div className="public-header-content relative mx-auto flex max-w-[75rem] items-center justify-between gap-3 px-4 sm:px-6">
-          {/* Left floating glassmorphic pill on desktop; clean transparent on mobile */}
-          <div className="flex items-center gap-8 lg:rounded-xl lg:border lg:border-white/70 lg:bg-white/75 lg:px-5 lg:py-2.5 lg:shadow-[0_8px_28px_rgba(15,23,42,0.08)] lg:backdrop-blur-xl">
+        <div className="public-header-content relative mx-auto flex max-w-[90rem] items-center justify-between gap-3 px-4 sm:px-6">
+          <div className="flex shrink-0 items-center">
             <Link to="/" className="flex items-center rounded-md" aria-label="Print HUB Home">
               <BrandLogo size="md" className="public-header-brand" />
             </Link>
-
-            <nav aria-label="Primary navigation" className="hidden lg:flex items-center gap-2">
-              {NAV_LINKS.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.to === '/'}
-                  className="rounded-lg px-3 py-1.5 text-[15px] font-medium text-[#525252] transition-colors hover:bg-[#F3F4F6] hover:text-black"
-                >
-                  {t(item.label)}
-                </NavLink>
-              ))}
-            </nav>
           </div>
+
+          <nav aria-label="Primary navigation" className="absolute left-1/2 top-1/2 hidden h-14 -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-xl border border-white/70 bg-white/75 px-4 shadow-[0_8px_28px_rgba(15,23,42,0.08)] backdrop-blur-xl lg:flex">
+            {NAV_LINKS.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.to === '/'}
+                className={({ isActive }) =>
+                  `public-primary-link rounded-lg px-3 py-1.5 text-[15px] font-medium transition-colors hover:bg-[#F3F4F6] hover:text-black ${
+                    isActive ? 'font-semibold text-black' : 'text-[#525252]'
+                  }`
+                }
+              >
+                {t(item.label)}
+              </NavLink>
+            ))}
+          </nav>
 
           {/* Right floating glassmorphic pill: Notifications + profile OR plain Log In + black Sign Up */}
           <div className="flex h-14 shrink-0 items-center gap-2 rounded-xl border border-white/70 bg-white/75 px-3 shadow-[0_8px_28px_rgba(15,23,42,0.08)] backdrop-blur-xl">
@@ -708,7 +711,19 @@ export function PublicLayout() {
 
       </header>
 
-      <nav aria-label={t('Primary navigation')} className={`mobile-bottom-nav lg:hidden${headerHidden ? ' is-hidden' : ''}`}>
+      <nav
+        aria-label={t('Primary navigation')}
+        className={`mobile-bottom-nav lg:hidden${headerHidden ? ' is-hidden' : ''}`}
+        onFocusCapture={(event) => {
+          if (event.target instanceof HTMLElement && event.target.matches(':focus-visible')) setMobileNavFocused(true);
+        }}
+        onBlurCapture={(event) => {
+          if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) {
+            setMobileNavFocused(false);
+          }
+        }}
+        onPointerDownCapture={() => setMobileNavFocused(false)}
+      >
         {NAV_LINKS.map((item) => {
           const Icon = item.Icon;
           return (
@@ -725,21 +740,6 @@ export function PublicLayout() {
             </NavLink>
           );
         })}
-        {isMobileLayout && <button
-          type="button"
-          onClick={() => openInquiryChat()}
-          aria-label={t('Open inquiry chat')}
-          title={t('Open inquiry chat')}
-          className="mobile-bottom-nav-link"
-        >
-          <MessageSquare className="h-5 w-5" aria-hidden="true" />
-          <span className="sr-only">{t('Open inquiry chat')}</span>
-          {isAuthenticated && chatUnreadCount > 0 && (
-            <span aria-label={`${chatUnreadCount} chat messages`} className="absolute -right-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-white bg-[#38BDF8] px-1 text-[9px] font-bold leading-none text-black tabular-nums">
-              {chatUnreadCount > 9 ? '9+' : chatUnreadCount}
-            </span>
-          )}
-        </button>}
       </nav>
 
       <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 scroll-mt-24">
@@ -748,7 +748,7 @@ export function PublicLayout() {
         </div>
       </main>
 
-      <InquiryChatWidget mobileLayout={isMobileLayout} mobileNavHidden={headerHidden} onUnreadCountChange={setChatUnreadCount} />
+      <InquiryChatWidget mobileNavHidden={headerHidden && !mobileNavFocused} />
       <CustomerOnboarding />
       <SignInPromptCard />
       <CookieConsentBanner />

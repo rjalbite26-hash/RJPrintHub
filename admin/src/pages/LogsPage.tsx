@@ -1,0 +1,245 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Download, Search } from 'lucide-react';
+import { apiRequest, getCachedApiResponse } from '../lib/api';
+import { startVisiblePolling } from '../lib/visiblePolling';
+import type { OrderTransactionItem } from '../types';
+
+type LogFilter = 'All' | OrderTransactionItem['status'];
+
+interface LogRow {
+  id: string;
+  source: OrderTransactionItem['source'];
+  referenceCode: string;
+  customerName: string;
+  orderItem: string;
+  quantity: number;
+  totalPrice: number | null;
+  orderDate: string;
+  status: OrderTransactionItem['status'];
+}
+
+function formatLogDate(value: string): string {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(parsed);
+  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? '';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
+function formatSource(source: OrderTransactionItem['source']): string {
+  if (source === 'walk-in') return 'Walk-in';
+  if (source === 'historical') return 'Historical';
+  if (source === 'legacy') return 'Legacy record';
+  return 'Online';
+}
+
+function formatStatus(status: OrderTransactionItem['status']): string {
+  if (status === 'Completed') return 'Done';
+  if (status === 'Cancelled') return 'Canceled';
+  return status;
+}
+
+function statusClass(status: OrderTransactionItem['status']): string {
+  if (status === 'Completed') return 'bg-[#EAF5EC] text-[#356348]';
+  if (status === 'Cancelled') return 'bg-[#FFF0EA] text-[#A63A27]';
+  if (status === 'In Progress') return 'bg-[#DCEAF5] text-[#3D6788]';
+  return 'bg-[#FCEBC5] text-[#896613]';
+}
+
+export function LogsPage() {
+  const requestPath = '/api/admin/order-transactions?status=All';
+  const [transactions, setTransactions] = useState<OrderTransactionItem[]>(
+    () => getCachedApiResponse<{ transactions: OrderTransactionItem[] }>(requestPath)?.transactions ?? [],
+  );
+  const [filter, setFilter] = useState<LogFilter>('All');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(() => !getCachedApiResponse(requestPath));
+  const [error, setError] = useState<string | null>(null);
+
+  const loadLogs = useCallback(async () => {
+    setLoading(true);
+    try {
+      const result = await apiRequest<{ transactions: OrderTransactionItem[] }>(requestPath);
+      setTransactions(result.transactions);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load order history.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadLogs();
+    return startVisiblePolling(() => loadLogs(), 15_000);
+  }, [loadLogs]);
+
+  const allLogs = useMemo<LogRow[]>(() => transactions
+    .map((item) => ({
+      id: item.id,
+      source: item.source,
+      referenceCode: item.referenceCode,
+      customerName: item.customerName,
+      orderItem: item.orderItem,
+      quantity: item.quantity,
+      totalPrice: item.totalAmount,
+      orderDate: formatLogDate(item.orderDate),
+      status: item.status,
+    })), [transactions]);
+
+  const filteredLogs = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return allLogs.filter((row) => {
+      if (filter !== 'All' && row.status !== filter) return false;
+      if (!query) return true;
+      return `${row.referenceCode} ${row.customerName} ${row.orderItem} ${formatSource(row.source)}`.toLowerCase().includes(query);
+    });
+  }, [allLogs, filter, search]);
+
+  const pageSize = 15;
+  const totalPages = Math.max(1, Math.ceil(filteredLogs.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedLogs = useMemo(
+    () => filteredLogs.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filteredLogs, safePage],
+  );
+
+  const exportCsv = () => {
+    const csvCell = (value: string | number) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const header = ['Name', 'Order Item', 'Quantity', 'Total Price', 'Order Date', 'Status', 'Source', 'Reference'];
+    const lines = [
+      header.map(csvCell).join(','),
+      ...filteredLogs.map((row) => [
+        row.customerName,
+        row.orderItem,
+        row.quantity,
+        row.totalPrice ?? '',
+        row.orderDate,
+        formatStatus(row.status),
+        formatSource(row.source),
+        row.referenceCode,
+      ].map(csvCell).join(',')),
+    ];
+    const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `order-logs_${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  return (
+    <div className="w-full space-y-5">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <button
+          type="button"
+          disabled={filteredLogs.length === 0}
+          onClick={exportCsv}
+          className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[#DCE8ED] bg-white px-4 text-sm font-semibold text-[#536F79] hover:bg-[#F5FAFC] disabled:opacity-50"
+        >
+          <Download className="h-4 w-4" aria-hidden="true" />
+          Export CSV
+        </button>
+      </div>
+
+      {error && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm text-[#B91C1C]">
+          <span>{error}</span>
+          <button type="button" onClick={() => void loadLogs()} className="min-h-10 rounded-lg border border-[#FCA5A5] bg-white px-3 font-semibold text-[#991B1B]">Retry</button>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter logs">
+          {([
+            { id: 'All', label: 'All logs' },
+            { id: 'Pending', label: 'Pending' },
+            { id: 'In Progress', label: 'In progress' },
+            { id: 'Completed', label: 'Completed' },
+            { id: 'Cancelled', label: 'Canceled' },
+          ] as const).map((tab) => {
+            const active = filter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => { setFilter(tab.id); setPage(1); }}
+                className={`min-h-10 rounded-full border px-4 text-xs font-semibold transition-colors ${active ? 'border-[#0799bf] bg-[#E4F8FC] text-[#087fa1]' : 'border-[#DCE8ED] bg-white text-[#667982] hover:bg-[#F5FAFC]'}`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+        <div className="relative w-full max-w-xs">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#858585]" aria-hidden="true" />
+          <input
+            type="search"
+            value={search}
+            onChange={(event) => { setSearch(event.target.value); setPage(1); }}
+            placeholder="Search name or order item..."
+            aria-label="Search logs"
+            className="h-10 w-full rounded-xl border border-[#DCE8ED] bg-white pl-10 pr-4 text-sm text-[#151515]"
+          />
+        </div>
+      </div>
+
+      <div className="w-full overflow-x-auto rounded-2xl border border-[#DCE8ED] bg-white">
+        <table className="w-full min-w-[700px] text-left text-sm">
+          <thead className="border-b border-[#DCE8ED] bg-[#F5FAFC] text-xs font-semibold text-[#667982]">
+            <tr>
+              <th className="px-4 py-3.5">Name</th>
+              <th className="px-4 py-3.5">Order item</th>
+              <th className="px-4 py-3.5">Quantity</th>
+              <th className="px-4 py-3.5">Total price</th>
+              <th className="px-4 py-3.5">Order date</th>
+              <th className="px-4 py-3.5">Status</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#F0F4F6]">
+            {loading && allLogs.length === 0 ? (
+              <tr><td colSpan={6} className="px-5 py-14 text-center text-sm text-[#667982]">Loading logs...</td></tr>
+            ) : pagedLogs.length === 0 ? (
+              <tr><td colSpan={6} className="px-5 py-14 text-center text-sm text-[#667982]">No logs found.</td></tr>
+            ) : (
+              pagedLogs.map((row) => (
+                <tr key={row.id} className="hover:bg-[#F8FBFC]">
+                  <td className="px-4 py-3.5">
+                    <p className="font-semibold text-[#151515]">{row.customerName}</p>
+                    <p className="mt-0.5 text-xs text-[#667982]">{formatSource(row.source)} · {row.referenceCode}</p>
+                  </td>
+                  <td className="px-4 py-3.5 text-[#536F79]">{row.orderItem}</td>
+                  <td className="px-4 py-3.5 tabular-nums text-[#536F79]">{row.quantity}</td>
+                  <td className="px-4 py-3.5 font-medium tabular-nums text-[#151515]">{typeof row.totalPrice === 'number' ? `₱${row.totalPrice.toLocaleString()}` : '—'}</td>
+                  <td className="whitespace-nowrap px-4 py-3.5 text-xs tabular-nums text-[#667982]">{row.orderDate}</td>
+                  <td className="px-4 py-3.5">
+                    <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${statusClass(row.status)}`}>
+                      {formatStatus(row.status)}
+                    </span>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+
+        {filteredLogs.length > pageSize && (
+          <div className="flex items-center justify-between border-t border-[#DCE8ED] px-5 py-3 text-xs text-[#667982]">
+            <span>Page {safePage} of {totalPages} ({filteredLogs.length} logs)</span>
+            <div className="flex gap-2">
+              <button type="button" disabled={safePage <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))} className="min-h-9 rounded-lg border border-[#DCE8ED] bg-white px-3 font-semibold text-[#151515] hover:bg-[#F5FAFC] disabled:opacity-50">Previous</button>
+              <button type="button" disabled={safePage >= totalPages} onClick={() => setPage((current) => Math.min(totalPages, current + 1))} className="min-h-9 rounded-lg border border-[#DCE8ED] bg-white px-3 font-semibold text-[#151515] hover:bg-[#F5FAFC] disabled:opacity-50">Next</button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

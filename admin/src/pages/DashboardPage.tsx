@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Banknote, Clock3, Layers, MessageSquare } from 'lucide-react';
+import { Banknote, Clock3, Layers, MessageSquare, Users } from 'lucide-react';
 import { apiRequest, getCachedApiResponse, SERVICE_NAMES } from '../lib/api';
 import { startVisiblePolling } from '../lib/visiblePolling';
 import type { DashboardPayload } from '../types';
 
 type ChartPeriod = 'daily' | 'weekly' | 'monthly';
+type ChartMetric = 'orders' | 'revenue';
 
 const STATUS_COLORS = {
   Completed: '#80B99A',
@@ -22,6 +23,7 @@ function formatPhpAmount(amount: number): string {
 export function DashboardPage() {
   const [data, setData] = useState<DashboardPayload | null>(() => getCachedApiResponse<DashboardPayload>('/api/admin/dashboard') ?? null);
   const [period, setPeriod] = useState<ChartPeriod>('daily');
+  const [chartMetric, setChartMetric] = useState<ChartMetric>('orders');
   const [loading, setLoading] = useState(() => !getCachedApiResponse<DashboardPayload>('/api/admin/dashboard'));
   const [error, setError] = useState<string | null>(null);
 
@@ -60,10 +62,12 @@ export function DashboardPage() {
   }
 
   const counts = data?.counts ?? { total: 0, pending: 0, answered: 0, completed: 0, totalRevenuePhp: 0, cancelled: 0, clients: 0 };
-  const fallbackDaily = (data?.dailyVolume ?? []).map((d) => ({ label: d.label, completed: d.count }));
+  const fallbackDaily: NonNullable<DashboardPayload['chartSeries']>['daily'] =
+    (data?.dailyVolume ?? []).map((d) => ({ label: d.label, incoming: 0, resolved: 0, completed: d.count, revenue: 0 }));
   const activeSeries = data?.chartSeries?.[period] ?? fallbackDaily;
-  const totalForPeriod = activeSeries.reduce((sum, pt) => sum + (pt.completed ?? 0), 0);
-  const maxBar = Math.max(1, ...activeSeries.map((pt) => pt.completed ?? 0));
+  const metricValues = activeSeries.map((point) => chartMetric === 'revenue' ? point.revenue ?? 0 : point.completed ?? 0);
+  const totalForPeriod = metricValues.reduce((sum, value) => sum + value, 0);
+  const maxBar = Math.max(1, ...metricValues);
 
   const chartW = 700;
   const chartH = 286;
@@ -74,9 +78,9 @@ export function DashboardPage() {
   const plotH = chartH - padTop - padBottom;
   const chartPoints = activeSeries.map((pt, idx) => ({
     label: pt.label,
-    value: pt.completed ?? 0,
+    value: metricValues[idx] ?? 0,
     x: activeSeries.length === 1 ? padX + plotW / 2 : padX + (idx / Math.max(1, activeSeries.length - 1)) * plotW,
-    y: padTop + plotH * (1 - (pt.completed ?? 0) / maxBar),
+    y: padTop + plotH * (1 - (metricValues[idx] ?? 0) / maxBar),
   }));
   const linePath = chartPoints.map((point, idx) => `${idx === 0 ? 'M' : 'L'} ${point.x} ${point.y}`).join(' ');
   const baseline = chartH - padBottom;
@@ -105,7 +109,8 @@ export function DashboardPage() {
     { label: 'Total Order Requests', value: counts.total, note: 'All customer orders', icon: Layers, to: '/order-request', card: 'border-[#DCE8ED] bg-white', iconColor: 'text-[#0799bf]', valueClass: 'text-[34px]' },
     { label: 'Pending', value: counts.pending, note: 'Awaiting a reply', icon: Clock3, to: '/order-request?status=Pending', card: 'border-[#DCE8ED] bg-white', iconColor: 'text-[#0799bf]', valueClass: 'text-[34px]' },
     { label: 'Processing', value: counts.answered, note: 'Orders being prepared', icon: MessageSquare, to: '/order-request?status=Answered', card: 'border-[#DCE8ED] bg-white', iconColor: 'text-[#0799bf]', valueClass: 'text-[34px]' },
-    { label: 'Total Revenue', value: formatPhpAmount(counts.totalRevenuePhp), note: 'From completed orders', icon: Banknote, to: '/order-request?status=Completed', card: 'border-[#DCE8ED] bg-white', iconColor: 'text-[#0799bf]', valueClass: 'text-2xl sm:text-[34px]' },
+    { label: 'Total Revenue', value: formatPhpAmount(counts.totalRevenuePhp), note: 'From recorded payments', icon: Banknote, to: '/order-request?status=Completed', card: 'border-[#DCE8ED] bg-white', iconColor: 'text-[#0799bf]', valueClass: 'text-2xl sm:text-[34px]' },
+    { label: 'Total Customers', value: counts.clients, note: 'Unique customer identities', icon: Users, to: '/clients', card: 'border-[#DCE8ED] bg-white', iconColor: 'text-[#0799bf]', valueClass: 'text-[34px]' },
   ] as const;
 
   return (
@@ -117,7 +122,7 @@ export function DashboardPage() {
         </div>
       )}
 
-      <section aria-label="Inquiry summary" className="grid min-w-0 grid-cols-2 gap-3.5 xl:grid-cols-4">
+      <section aria-label="Order and customer summary" className="grid min-w-0 grid-cols-2 gap-3.5 xl:grid-cols-5">
         {kpiItems.map((card) => {
           const Icon = card.icon;
           return (
@@ -145,10 +150,24 @@ export function DashboardPage() {
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <div className="flex flex-wrap items-center gap-2.5">
-                <h2 className="text-[20px] font-bold tracking-tight text-[#151515]">Completed Orders</h2>
-                <span className="rounded-full bg-[#E4F8FC] px-3 py-1 text-xs font-semibold text-[#087fa1] tabular-nums">{totalForPeriod} completed {totalForPeriod === 1 ? 'order' : 'orders'}</span>
+                <h2 className="text-[20px] font-bold tracking-tight text-[#151515]">{chartMetric === 'revenue' ? 'Revenue' : 'Completed Orders'}</h2>
+                <span className="rounded-full bg-[#E4F8FC] px-3 py-1 text-xs font-semibold text-[#087fa1] tabular-nums">{chartMetric === 'revenue' ? formatPhpAmount(totalForPeriod) : `${totalForPeriod} completed ${totalForPeriod === 1 ? 'order' : 'orders'}`}</span>
               </div>
-              <p className="mt-1 text-sm text-[#667982]">Completed customer orders over time</p>
+              <p className="mt-1 text-sm text-[#667982]">{chartMetric === 'revenue' ? 'Recorded payments by order date' : 'Completed customer orders over time'}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 rounded-full border border-[#DCE8ED] bg-[#F5FAFC] p-1" role="group" aria-label="Chart metric">
+              {(['orders', 'revenue'] as const).map((metric) => (
+                <button
+                  key={metric}
+                  type="button"
+                  onClick={() => setChartMetric(metric)}
+                  aria-pressed={chartMetric === metric}
+                  className={`min-h-11 rounded-full px-3 py-1.5 text-xs capitalize transition-colors ${chartMetric === metric ? 'bg-[#0799bf] font-semibold text-white shadow-sm' : 'text-[#667982] hover:bg-white'}`}
+                >
+                  {metric}
+                </button>
+              ))}
             </div>
             <div className="flex items-center gap-1 rounded-full border border-[#DCE8ED] bg-[#F5FAFC] p-1" role="group" aria-label="Chart period">
               {(['daily', 'weekly', 'monthly'] as const).map((key) => (
@@ -163,10 +182,11 @@ export function DashboardPage() {
                 </button>
               ))}
             </div>
+            </div>
           </div>
 
-          <div className="mt-5 min-w-0 max-w-full overflow-x-auto overscroll-x-contain" role="region" aria-label="Completed order chart; scroll horizontally on small screens">
-            <svg viewBox={`0 0 ${chartW} ${chartH}`} className="h-auto min-w-[520px] w-full overflow-visible sm:min-w-0" role="img" aria-label={`${period} completed orders line chart`}>
+          <div className="mt-5 min-w-0 max-w-full overflow-x-auto overscroll-x-contain" role="region" aria-label={`${chartMetric === 'revenue' ? 'Revenue' : 'Completed orders'} chart; scroll horizontally on small screens`}>
+            <svg viewBox={`0 0 ${chartW} ${chartH}`} className="h-auto min-w-[520px] w-full overflow-visible sm:min-w-0" role="img" aria-label={`${period} ${chartMetric === 'revenue' ? 'revenue' : 'completed orders'} line chart`}>
               <defs>
                 <linearGradient id="inquiry-area-fill" x1="0" x2="0" y1="0" y2="1">
                   <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.28" />
@@ -183,9 +203,10 @@ export function DashboardPage() {
                 <g key={point.label}>
                   <circle cx={point.x} cy={point.y} r="5" fill="#FFFFFF" stroke="#0799bf" strokeWidth="3" />
                   <text x={point.x} y={chartH - 9} textAnchor="middle" fontSize="12" fontWeight="500" fill="#667982">{point.label}</text>
-                  <title>{`${point.label}: ${point.value} completed ${point.value === 1 ? 'order' : 'orders'}`}</title>
+                  <title>{chartMetric === 'revenue' ? `${point.label}: ${formatPhpAmount(point.value)} recorded payments` : `${point.label}: ${point.value} completed ${point.value === 1 ? 'order' : 'orders'}`}</title>
                 </g>
               ))}
+              {chartPoints.length > 0 && chartMetric === 'revenue' && chartPoints.every((point) => point.value === 0) && <text x={chartW / 2} y={chartH / 2} textAnchor="middle" fontSize="14" fill="#858585">No recorded payments for this period</text>}
               {chartPoints.length === 0 && <text x={chartW / 2} y={chartH / 2} textAnchor="middle" fontSize="14" fill="#858585">No completed orders for this period</text>}
             </svg>
           </div>
@@ -230,6 +251,34 @@ export function DashboardPage() {
             })}
           </div>
         </div>
+      </section>
+
+      <section className="rounded-[24px] border border-[#DCE8ED] bg-white p-5 shadow-[0_4px_18px_rgba(21,33,39,0.04)] sm:p-6">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h2 className="text-[19px] font-bold tracking-tight text-[#151515]">Recent Transactions</h2>
+            <p className="mt-1 text-sm text-[#667982]">Latest online, walk-in, and historical orders</p>
+          </div>
+          <Link to="/clients" className="shrink-0 text-sm font-semibold text-[#087fa1] hover:underline">Customer records <span aria-hidden="true">↗</span></Link>
+        </div>
+        {(data?.recentTransactions?.length ?? 0) === 0 ? (
+          <p className="py-8 text-sm text-[#667982]">No transactions have been recorded yet.</p>
+        ) : (
+          <ul className="mt-3 divide-y divide-[#DCE8ED]">
+            {data!.recentTransactions!.map((order) => (
+              <li key={order.id} className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-semibold text-[#151515]">{order.customerName} <span className="font-normal text-[#667982]">· {order.referenceCode}</span></p>
+                  <p className="mt-1 truncate text-sm text-[#667982]">{order.orderItem} · {order.quantity} {order.quantity === 1 ? 'item' : 'items'} · {order.source === 'walk-in' ? 'Walk-in' : order.source === 'historical' || order.source === 'legacy' ? 'Historical' : 'Online'}</p>
+                </div>
+                <div className="flex shrink-0 items-center gap-3">
+                  <span className="text-sm font-semibold tabular-nums text-[#151515]">{order.totalAmount === null ? '—' : formatPhpAmount(order.totalAmount)}</span>
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${order.status === 'Completed' ? 'bg-[#EAF5EC] text-[#356348]' : order.status === 'Cancelled' ? 'bg-[#FFF0EA] text-[#A63A27]' : order.status === 'In Progress' ? 'bg-[#DCEAF5] text-[#3D6788]' : 'bg-[#FCEBC5] text-[#896613]'}`}>{order.status}</span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
       <section className="rounded-[24px] border border-[#DCE8ED] bg-white p-5 shadow-[0_4px_18px_rgba(21,33,39,0.04)] sm:p-6">

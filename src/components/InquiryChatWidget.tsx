@@ -323,13 +323,9 @@ function AttachmentImageFrame({ src, alt }: { src: string; alt: string }) {
 }
 
 export function InquiryChatWidget({
-  mobileLayout = false,
   mobileNavHidden = false,
-  onUnreadCountChange,
 }: {
-  mobileLayout?: boolean;
   mobileNavHidden?: boolean;
-  onUnreadCountChange?: (count: number) => void;
 }) {
   const { t } = useLanguage();
   const location = useLocation();
@@ -394,6 +390,10 @@ export function InquiryChatWidget({
   const [messageText, setMessageText] = useState('');
   const [attachmentDataUrl, setAttachmentDataUrl] = useState<string | undefined>(undefined);
   const [composerError, setComposerError] = useState<string | undefined>(undefined);
+  const showCompactLandscapeLauncher = window.innerWidth >= 820
+    && window.innerWidth <= 1023
+    && window.innerHeight <= 520;
+  const mobileNavVisible = window.innerWidth < 1024 && !mobileNavHidden && !showCompactLandscapeLauncher;
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -837,9 +837,6 @@ export function InquiryChatWidget({
   }, [isChatOpen, chatMessageCount, seenMessageCount]);
 
   const unreadChatCount = Math.max(0, chatMessageCount - seenMessageCount);
-  useEffect(() => {
-    onUnreadCountChange?.(isAuthenticated ? unreadChatCount : 0);
-  }, [isAuthenticated, onUnreadCountChange, unreadChatCount]);
   const activeServicesLabel = activeInquiry
     ? activeInquiry.serviceId === 'General Inquiry'
       ? 'Product & shop question'
@@ -853,7 +850,7 @@ export function InquiryChatWidget({
     const safeAreaBottom = Number.parseFloat(
       window.getComputedStyle(document.documentElement).getPropertyValue('--safe-area-bottom'),
     ) || 0;
-    const mobileNavClearance = mobileNavHidden ? 24 : 88;
+    const mobileNavClearance = mobileNavVisible ? 88 : 24;
     const bottomClearance = window.innerWidth < 1024 ? mobileNavClearance + safeAreaBottom : 24;
     return Math.max(0, viewportHeight - 56 - bottomClearance);
   }
@@ -931,24 +928,20 @@ export function InquiryChatWidget({
     ? {
         top: 'auto' as const,
         bottom: window.innerWidth < 1024
-          ? mobileNavHidden
-            ? 'calc(1rem + env(safe-area-inset-bottom))'
-            : 'calc(5.5rem + env(safe-area-inset-bottom))'
+          ? mobileNavVisible
+            ? 'calc(5.5rem + env(safe-area-inset-bottom))'
+            : 'calc(1rem + env(safe-area-inset-bottom))'
           : 24,
       }
     : { top: chatLauncherTopRatio * maxLauncherTop, bottom: 'auto' as const };
-  const showCompactLandscapeLauncher = window.innerWidth >= 820
-    && window.innerWidth <= 1023
-    && window.innerHeight <= 520;
-
-  if (hideCollapsedButton) {
+  if (hideCollapsedButton && window.innerWidth >= 1024) {
     return null;
   }
 
   if (!isChatOpen) {
     return createPortal((
       <>
-      {(!mobileLayout || showCompactLandscapeLauncher) && <div
+      <div
         role="group"
         aria-label={t('Chat launcher. Drag up or down to move.')}
         style={launcherStyle}
@@ -965,7 +958,7 @@ export function InquiryChatWidget({
           className={`relative flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[#38BDF8] text-[#151515] shadow-[0_14px_30px_rgba(21,21,21,0.18)] transition-colors hover:bg-[#7DD3FC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3898EC] ${isChatLauncherDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
         >
           <MessageSquare className="h-6 w-6 stroke-[2]" />
-          {isAuthenticated && !isMuted && unreadChatCount > 0 && (
+          {isAuthenticated && (window.innerWidth < 1024 || !isMuted) && unreadChatCount > 0 && (
             <span
               aria-label={`${unreadChatCount} chat messages`}
               className="absolute -right-1 -top-1 inline-flex h-5 min-w-[1.25rem] items-center justify-center rounded-full border border-white bg-[#38BDF8] px-1 text-[11px] font-bold leading-none text-black tabular-nums"
@@ -974,7 +967,7 @@ export function InquiryChatWidget({
             </span>
           )}
         </button>
-      </div>}
+      </div>
       </>
     ), document.body);
   }

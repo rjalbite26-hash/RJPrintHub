@@ -27,7 +27,7 @@ export function AcrylicMagnetProductCard({ active, renderPreview, preloadPreview
   const [artwork, setArtwork] = useState<string | null>(null);
   const [adjustment, setAdjustment] = useState(DEFAULT_ADJUSTMENT);
   const previewCaptureRef = useRef<KeychainPreviewCaptureRef['current']>(null);
-  const previewStatus = useDeferredPreview(active && renderPreview, preloadPreview, loadInteractiveAcrylicMagnet);
+  const previewStatus = useDeferredPreview(renderPreview, preloadPreview, loadInteractiveAcrylicMagnet);
 
   const requestMagnet = () => {
     const preview = previewCaptureRef.current?.();
@@ -47,7 +47,7 @@ export function AcrylicMagnetProductCard({ active, renderPreview, preloadPreview
     <article className="keychain-product-card acrylic-magnet-product-card" aria-label="Custom acrylic magnet product card">
       <div className="keychain-product-card__preview-wrap acrylic-magnet-product-card__preview-wrap">
         {previewStatus === 'ready' ? (
-          <Suspense fallback={<ThreePreviewPlaceholder loading imageSrc="/services/refrigerator-magnets.jpg" />}>
+          <Suspense fallback={<ThreePreviewPlaceholder loading imageSrc="/services/refrigerator-magnets.jpg" fallbackOnlyOnError />}>
             <InteractiveAcrylicMagnet
               active={active}
               renderPreview={renderPreview}
@@ -57,7 +57,7 @@ export function AcrylicMagnetProductCard({ active, renderPreview, preloadPreview
               onDraggingChange={onDraggingChange}
             />
           </Suspense>
-        ) : <ThreePreviewPlaceholder loading={previewStatus === 'loading'} error={previewStatus === 'error'} imageSrc="/services/refrigerator-magnets.jpg" />}
+        ) : <ThreePreviewPlaceholder loading={renderPreview && (previewStatus === 'idle' || previewStatus === 'loading')} error={previewStatus === 'error'} imageSrc="/services/refrigerator-magnets.jpg" fallbackOnlyOnError />}
         <span className="mug-product-card__drag-hint" aria-hidden="true">
           Drag to rotate
         </span>

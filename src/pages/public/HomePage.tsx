@@ -20,7 +20,7 @@ import { ScrollReveal } from '../../components/ScrollReveal';
 import { ServiceCatalogCard } from '../../components/ServiceCatalogCard';
 import { useAppStore } from '../../context/AppStoreContext';
 import { useLanguage } from '../../context/LanguageContext';
-import { apiUrl, fetchWithTimeout } from '../../lib/api';
+import { useServiceReviews } from '../../hooks/useServiceReviews';
 import './services-page.css';
 
 const MARQUEE_ICONS = {
@@ -55,51 +55,16 @@ export function HomePage() {
   const { services, completedRequestCount, customerSession, session } = useAppStore();
   const navigate = useNavigate();
   const [shopOpen, setShopOpen] = useState(isShopOpenNow);
-  const [satisfactionRate, setSatisfactionRate] = useState<number | null>(null);
+  const { reviews } = useServiceReviews();
+  const satisfactionRate = reviews.length
+    ? Math.round((reviews.reduce((total, review) => total + review.rating, 0) / (reviews.length * 5)) * 100)
+    : null;
   const isSignedIn = Boolean(customerSession || session);
 
   useEffect(() => {
     const updateShopStatus = () => setShopOpen(isShopOpenNow());
     const intervalId = window.setInterval(updateShopStatus, 30_000);
     return () => window.clearInterval(intervalId);
-  }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    let refreshInFlight = false;
-    const refreshSatisfactionRate = async () => {
-      if (refreshInFlight) return;
-      refreshInFlight = true;
-      try {
-        const response = await fetchWithTimeout(apiUrl('/api/service-reviews?scope=all&summary=true'), {
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-        const payload = await response.json().catch(() => ({})) as { satisfactionRate?: unknown };
-        if (!response.ok) throw new Error('Could not refresh satisfaction rate.');
-        setSatisfactionRate(
-          typeof payload.satisfactionRate === 'number' && Number.isFinite(payload.satisfactionRate)
-            ? payload.satisfactionRate
-            : null,
-        );
-      } catch {
-        // Keep the latest saved rate visible if a background refresh briefly fails.
-      } finally {
-        refreshInFlight = false;
-      }
-    };
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === 'visible') void refreshSatisfactionRate();
-    };
-
-    void refreshSatisfactionRate();
-    const intervalId = window.setInterval(() => void refreshSatisfactionRate(), 30_000);
-    document.addEventListener('visibilitychange', refreshWhenVisible);
-    return () => {
-      controller.abort();
-      window.clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', refreshWhenVisible);
-    };
   }, []);
 
   const reversedServices = [...services.slice(3), ...services.slice(0, 3)];

@@ -5,7 +5,6 @@ import { AdminModal } from './AdminModal';
 import {
   ChevronDown,
   ChevronLeft,
-  ChevronRight,
   Menu,
   X,
 } from 'lucide-react';
@@ -19,6 +18,7 @@ import {
   DuotoneImagesIcon,
   DuotoneLogOutIcon,
   DuotoneMessageIcon,
+  DuotoneReceiptIcon,
   DuotoneSearchIcon,
   DuotoneSettingsIcon,
   DuotoneUsersIcon,
@@ -38,6 +38,7 @@ const NAV_ITEMS = [
   { to: '/services-setup', label: 'Services setup', icon: DuotoneWrenchIcon, ownerOnly: true },
   { to: '/blog-photos', label: 'Blog Post Images', icon: DuotoneImagesIcon },
   { to: '/users', label: 'User management', icon: DuotoneUsersIcon },
+  { to: '/logs', label: 'Logs', icon: DuotoneReceiptIcon },
 ] as const;
 
 function adminNavHref(path: string): string {
@@ -71,9 +72,9 @@ const GUIDE_SECTIONS = [
     body: 'See every customer account created on the website, including accounts that have not placed an order yet.',
   },
   {
-    id: 'settings',
-    title: 'Settings',
-    body: 'Update your security PIN, manage multi-factor authentication, and review or revoke active administrator sessions.',
+    id: 'logs',
+    title: 'Logs',
+    body: 'Review completed and canceled order logs, export them to CSV, or remove outdated entries.',
   },
   {
     id: 'services',
@@ -113,7 +114,7 @@ export function AdminShell() {
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [profileDetailsOpen, setProfileDetailsOpen] = useState(false);
-  const [profileCardPosition, setProfileCardPosition] = useState<{ left: number; top: number; width: number } | null>(null);
+  const [profileCardPosition] = useState<{ left: number; top: number; width: number } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
@@ -123,7 +124,6 @@ export function AdminShell() {
   const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
   const mobileDrawerRef = useRef<HTMLElement>(null);
   const mobileDrawerCloseButtonRef = useRef<HTMLButtonElement>(null);
-  const profileButtonRef = useRef<HTMLButtonElement>(null);
   const notificationPanelRef = useRef<HTMLDivElement>(null);
 
   const unreadNotifications = useMemo(
@@ -312,29 +312,6 @@ export function AdminShell() {
     }
   }
 
-  function toggleProfileCard(button: HTMLButtonElement) {
-    if (profileMenuOpen) {
-      setProfileMenuOpen(false);
-      return;
-    }
-
-    const rect = button.getBoundingClientRect();
-    const width = Math.min(248, window.innerWidth - 24);
-    const cardHeight = 240;
-    const gutter = 12;
-    const isRtl = window.getComputedStyle(document.documentElement).direction === 'rtl';
-    const preferredLeft = isRtl ? rect.left - width - 6 : rect.right + 6;
-    const alternateLeft = isRtl ? rect.right + 6 : rect.left - width - 6;
-    const preferredFits = preferredLeft >= gutter && preferredLeft + width <= window.innerWidth - gutter;
-    const left = preferredFits
-      ? preferredLeft
-      : Math.max(gutter, Math.min(alternateLeft, window.innerWidth - width - gutter));
-    const alignedTop = rect.top + (rect.height - cardHeight) / 2;
-    const top = Math.max(gutter, Math.min(alignedTop, window.innerHeight - cardHeight - gutter));
-
-    setProfileCardPosition({ left, top, width });
-    setProfileMenuOpen(true);
-  }
 
   const renderSidebarInner = (iconOnly = collapsed, showBrand = true) => (
     <>
@@ -362,9 +339,12 @@ export function AdminShell() {
           const badgeDescription = item.to === '/order-request' ? 'customer order requests' : 'unread messages';
           const accessibleLabel = badgeCount > 0 ? `${item.label}, ${badgeCount} ${badgeDescription}` : item.label;
           return (
-            <NavLink
-              key={item.to}
-              to={adminNavHref(item.to)}
+            <div key={item.to}>
+              {!iconOnly && item.to === '/clients' && (
+                <p className="px-3.5 pt-3 pb-1 text-xs font-medium text-[#667982]">Explore</p>
+              )}
+              <NavLink
+                to={adminNavHref(item.to)}
               title={iconOnly ? accessibleLabel : undefined}
               aria-label={accessibleLabel}
               onMouseEnter={() => prefetchAdminPageData(item.to, admin.role === 'owner')}
@@ -395,33 +375,13 @@ export function AdminShell() {
                 </>
               )}
             </NavLink>
+            </div>
           );
         })}
       </nav>
 
-      <div className="mx-1 mb-2 shrink-0 overflow-hidden rounded-[18px] border border-[#DCE8ED] bg-white shadow-[0_4px_14px_rgba(21,33,39,0.04)]">
-        <button
-          type="button"
-          ref={profileButtonRef}
-          onClick={(event) => toggleProfileCard(event.currentTarget)}
-          title={iconOnly ? `${admin.displayName || 'Administrator'} profile` : undefined}
-          aria-expanded={profileMenuOpen}
-          aria-controls="admin-profile-actions"
-          className={`flex w-full items-center gap-3 py-3 text-left transition-colors hover:bg-[#F5FAFC] ${iconOnly ? 'justify-center px-1' : 'px-3'}`}
-        >
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-sm font-bold text-[#171717]">
-            {(admin.displayName || admin.email).charAt(0).toUpperCase()}
-          </span>
-          {!iconOnly && <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm font-semibold text-[#151515]">{admin.displayName || 'Administrator'}</span>
-            <span className="block truncate text-xs capitalize text-[#667982]">{admin.role}</span>
-          </span>}
-          {!iconOnly && <ChevronRight className={`h-4 w-4 shrink-0 text-[#858585] transition-transform ${profileMenuOpen ? 'rotate-90' : ''}`} aria-hidden="true" />}
-        </button>
-      </div>
-
       {/* Sidebar actions */}
-      <div className={`mt-1 shrink-0 pt-1 space-y-1 ${iconOnly ? 'px-1' : 'px-2'}`}>
+      <div className={`mt-1 shrink-0 pt-2 flex items-center gap-1 ${iconOnly ? 'flex-col px-1' : 'justify-between px-2'}`}>
         <button
           type="button"
           title={iconOnly ? 'User guide' : undefined}
@@ -430,12 +390,23 @@ export function AdminShell() {
             setMobileOpen(false);
             setGuideOpen(true);
           }}
-          className={`flex w-full items-center gap-3 rounded-2xl py-3 text-[14px] font-normal tracking-tight text-[#667982] hover:bg-[#F5FAFC] hover:text-[#151515] transition-colors cursor-pointer ${iconOnly ? 'mx-auto h-12 w-12 justify-center px-0' : 'px-3.5'}`}
+          className={`flex items-center gap-3 rounded-2xl py-3 text-[14px] font-normal tracking-tight text-[#667982] hover:bg-[#F5FAFC] hover:text-[#151515] transition-colors cursor-pointer ${iconOnly ? 'h-12 w-12 justify-center px-0' : 'flex-1 px-3.5'}`}
         >
           <DuotoneHelpCircleIcon className="h-5 w-5 shrink-0" aria-hidden="true" />
           {!iconOnly && <span>User guide</span>}
         </button>
-
+        <button
+          type="button"
+          title="Log out"
+          aria-label="Log out"
+          onClick={() => {
+            setMobileOpen(false);
+            setLogoutModalOpen(true);
+          }}
+          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[#667982] transition-colors hover:text-[#DC2626] cursor-pointer"
+        >
+          <DuotoneLogOutIcon className="h-5 w-5" aria-hidden="true" />
+        </button>
       </div>
     </>
   );
@@ -810,11 +781,19 @@ export function AdminShell() {
         </AdminModal>
       )}
 
-      {/* Left Slide-Over User Guide Modal */}
-      {guideOpen && (
-        <AdminModal ariaLabelledBy="guide-modal-title" onBackdropClick={() => setGuideOpen(false)} className="items-stretch justify-start p-0">
+      {/* User Guide Slide-Over Modal */}
+      {guideOpen && typeof document !== 'undefined' && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="guide-modal-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setGuideOpen(false);
+          }}
+          className="fixed inset-0 z-[150] flex items-end justify-start bg-black/35 backdrop-blur-[2px] sm:items-stretch"
+        >
           <div
-            className="flex h-[100dvh] w-full max-w-xl flex-col overflow-hidden border-r border-[#DCE8ED] bg-white shadow-2xl"
+            className="flex max-h-[calc(100dvh-2rem)] w-full flex-col overflow-hidden rounded-t-2xl border-t border-[#DCE8ED] bg-white shadow-2xl sm:h-[100dvh] sm:max-h-[100dvh] sm:w-[22rem] sm:rounded-r-2xl sm:rounded-tl-none sm:border-r sm:border-t-0"
           >
             <div className="sticky top-0 z-10 flex shrink-0 items-start justify-between gap-4 border-b border-[#DCE8ED] bg-white px-5 py-4 sm:px-6 sm:py-5">
               <div>
@@ -862,7 +841,8 @@ export function AdminShell() {
               </div>
             </div>
           </div>
-        </AdminModal>
+        </div>,
+        document.body,
       )}
 
       {/* Logout Confirmation Modal */}

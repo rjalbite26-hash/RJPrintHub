@@ -34,7 +34,7 @@ export function FlexibleMagneticSheetProductCard({
   const [artwork, setArtwork] = useState<string | null>(null);
   const [adjustment, setAdjustment] = useState(DEFAULT_ADJUSTMENT);
   const previewCaptureRef = useRef<KeychainPreviewCaptureRef['current']>(null);
-  const previewStatus = useDeferredPreview(active && renderPreview, preloadPreview, loadInteractiveFlexibleMagneticSheet);
+  const previewStatus = useDeferredPreview(renderPreview, preloadPreview, loadInteractiveFlexibleMagneticSheet);
 
   const requestMagneticSheet = () => {
     const preview = previewCaptureRef.current?.();
@@ -53,7 +53,7 @@ export function FlexibleMagneticSheetProductCard({
     <article className="keychain-product-card flexible-magnetic-sheet-product-card" aria-label="Flexible magnetic sheet product card">
       <div className="keychain-product-card__preview-wrap flexible-magnetic-sheet-product-card__preview-wrap">
         {previewStatus === 'ready' ? (
-          <Suspense fallback={<ThreePreviewPlaceholder loading imageSrc="/services/refrigerator-magnets.jpg" />}>
+          <Suspense fallback={<ThreePreviewPlaceholder loading imageSrc="/services/refrigerator-magnets.jpg" fallbackOnlyOnError />}>
             <InteractiveFlexibleMagneticSheet
               active={active}
               renderPreview={renderPreview}
@@ -63,7 +63,7 @@ export function FlexibleMagneticSheetProductCard({
               onDraggingChange={onDraggingChange}
             />
           </Suspense>
-        ) : <ThreePreviewPlaceholder loading={previewStatus === 'loading'} error={previewStatus === 'error'} imageSrc="/services/refrigerator-magnets.jpg" />}
+        ) : <ThreePreviewPlaceholder loading={renderPreview && (previewStatus === 'idle' || previewStatus === 'loading')} error={previewStatus === 'error'} imageSrc="/services/refrigerator-magnets.jpg" fallbackOnlyOnError />}
         <span className="mug-product-card__drag-hint" aria-hidden="true">
           Drag to rotate
         </span>

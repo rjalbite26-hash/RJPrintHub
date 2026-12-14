@@ -247,8 +247,8 @@ export function InquiryForm({
   const submissionFingerprintRef = useRef<string | null>(null);
   const [submittedInquiry, setSubmittedInquiry] = useState<Inquiry | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
-  const [reviewPayload] = useState<InquiryDraft | null>(null);
-  const [reviewedServiceSettingsSignature] = useState('');
+  const [reviewPayload, setReviewPayload] = useState<InquiryDraft | null>(null);
+  const [reviewedServiceSettingsSignature, setReviewedServiceSettingsSignature] = useState('');
   const [serviceFieldValues, setServiceFieldValues] = useState<Record<string, Record<string, string>>>(() => {
     const existingAnswers = existingInquiry?.orderFieldAnswers?.[resolvedInitialService ?? ''];
     return resolvedInitialService
@@ -1152,6 +1152,14 @@ export function InquiryForm({
         submissionFingerprintRef.current = fingerprint;
       }
       payload.submissionKey = submissionKeyRef.current;
+    }
+
+    if (submitText && !isContact && !existingInquiry) {
+      setReviewPayload(payload);
+      setReviewedServiceSettingsSignature(serviceSettingsSignature);
+      setSubmitError(null);
+      setReviewOpen(true);
+      return;
     }
 
     void saveInquiry(payload);
@@ -2229,7 +2237,7 @@ export function InquiryForm({
                 <span className="font-semibold text-[#087fa1]">{t('Next step:')}</span>{' '}
                 {onGuestSubmit
                   ? t('Sign up or log in to submit this request. Add your order details after signing in.')
-                  : t('Press submit to send your request directly.')}
+                  : t('Review your order before submitting.')}
               </p>
             </div>
           )}

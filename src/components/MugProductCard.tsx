@@ -6,7 +6,11 @@ import { ThreePreviewPlaceholder } from './ThreePreviewPlaceholder';
 import { useDeferredPreview } from '../hooks/useDeferredPreview';
 import type { ChatDraftPayload } from '../types/domain';
 
-const importInteractiveMug = () => import('./InteractiveMug').then((module) => ({ default: module.InteractiveMug }));
+const importInteractiveMug = async () => {
+  const module = await import('./InteractiveMug');
+  void module.preloadInteractiveMugAssets().catch(() => undefined);
+  return { default: module.InteractiveMug };
+};
 let interactiveMugModule: ReturnType<typeof importInteractiveMug> | undefined;
 const loadInteractiveMug = () => (interactiveMugModule ??= importInteractiveMug());
 const InteractiveMug = lazy(loadInteractiveMug);
@@ -26,7 +30,7 @@ export function MugProductCard({ active, renderPreview, preloadPreview, onDraggi
   const [artwork, setArtwork] = useState<string | null>(null);
   const [adjustment, setAdjustment] = useState(DEFAULT_ADJUSTMENT);
   const previewCaptureRef = useRef<MugPreviewCaptureRef['current']>(null);
-  const previewStatus = useDeferredPreview(active && renderPreview, preloadPreview, loadInteractiveMug);
+  const previewStatus = useDeferredPreview(renderPreview, preloadPreview, loadInteractiveMug);
 
   const requestMug = () => {
     const preview = previewCaptureRef.current?.();
@@ -46,7 +50,7 @@ export function MugProductCard({ active, renderPreview, preloadPreview, onDraggi
     <article className="mug-product-card" aria-label="Quaff Mug - Customize product card">
       <div className="mug-product-card__preview-wrap">
         {previewStatus === 'ready' ? (
-          <Suspense fallback={<ThreePreviewPlaceholder loading imageSrc="/products/mug-no-box.png" />}>
+          <Suspense fallback={<ThreePreviewPlaceholder loading imageSrc="/products/mug-no-box.png" fallbackOnlyOnError />}>
             <InteractiveMug
               active={active}
               renderPreview={renderPreview}
@@ -57,7 +61,7 @@ export function MugProductCard({ active, renderPreview, preloadPreview, onDraggi
             />
           </Suspense>
         ) : (
-          <ThreePreviewPlaceholder loading={previewStatus === 'loading'} error={previewStatus === 'error'} imageSrc="/products/mug-no-box.png" />
+          <ThreePreviewPlaceholder loading={renderPreview && (previewStatus === 'idle' || previewStatus === 'loading')} error={previewStatus === 'error'} imageSrc="/products/mug-no-box.png" fallbackOnlyOnError />
         )}
         <span className="mug-product-card__drag-hint" aria-hidden="true">
           Drag to rotate

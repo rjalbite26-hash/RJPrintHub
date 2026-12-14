@@ -6,6 +6,7 @@ export type RouteCoordinate = [longitude: number, latitude: number];
 interface ShopRouteMapProps {
   coordinates: RouteCoordinate[];
   start: RouteCoordinate;
+  startLabel: string;
   destination: RouteCoordinate;
 }
 
@@ -34,7 +35,7 @@ function project([longitude, latitude]: RouteCoordinate, zoom: number): Point {
   };
 }
 
-export function ShopRouteMap({ coordinates, start, destination }: ShopRouteMapProps) {
+export function ShopRouteMap({ coordinates, start, startLabel, destination }: ShopRouteMapProps) {
   const mapRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{
     pointerId: number;
@@ -199,7 +200,7 @@ export function ShopRouteMap({ coordinates, start, destination }: ShopRouteMapPr
       ref={mapRef}
       className={`relative h-[18rem] touch-none select-none overflow-hidden bg-[#E8EFF0] sm:h-[21rem] lg:h-[23rem] ${dragging ? 'cursor-grabbing' : 'cursor-grab'}`}
       role="group"
-      aria-label="Map showing the driving route from your location to RJ Print HUB. Use the mouse wheel to zoom and drag to move the map."
+      aria-label={`Map showing the driving route from ${startLabel} to RJ Print HUB. Use the mouse wheel to zoom and drag to move the map.`}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={finishPointerDrag}
@@ -235,7 +236,7 @@ export function ShopRouteMap({ coordinates, start, destination }: ShopRouteMapPr
         <polyline points={routePoints} fill="none" stroke="white" strokeWidth="10" strokeLinecap="round" strokeLinejoin="round" />
         <polyline points={routePoints} fill="none" stroke="#0799bf" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
-      <span className="pointer-events-none absolute h-5 w-5 rounded-full border-[3px] border-white bg-[#22a66b] shadow-md" style={{ left: startPoint.x - originX - 10, top: startPoint.y - originY - 10, zIndex: 3 }} aria-hidden="true" />
+      <span className="pointer-events-none absolute h-5 w-5 rounded-full border-[3px] border-white bg-[#2563eb] shadow-md" style={{ left: startPoint.x - originX - 10, top: startPoint.y - originY - 10, zIndex: 3 }} aria-hidden="true" />
       <span className="pointer-events-none absolute -translate-x-1/2 -translate-y-full drop-shadow-md" style={{ left: destinationPoint.x - originX, top: destinationPoint.y - originY, zIndex: 4 }} aria-hidden="true">
         <MapPin className="h-10 w-10 fill-[#0799bf] text-white" strokeWidth={1.8} />
       </span>

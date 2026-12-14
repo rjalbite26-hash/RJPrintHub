@@ -4,7 +4,7 @@ import { apiRequest, getCachedApiResponse } from '../lib/api';
 import { startVisiblePolling } from '../lib/visiblePolling';
 import type { OrderTransactionItem } from '../types';
 
-type LogFilter = 'All' | 'Completed' | 'Cancelled';
+type LogFilter = 'All' | OrderTransactionItem['status'];
 
 interface LogRow {
   id: string;
@@ -15,7 +15,7 @@ interface LogRow {
   quantity: number;
   totalPrice: number | null;
   orderDate: string;
-  status: 'Completed' | 'Cancelled';
+  status: OrderTransactionItem['status'];
 }
 
 function formatLogDate(value: string): string {
@@ -34,6 +34,19 @@ function formatSource(source: OrderTransactionItem['source']): string {
   if (source === 'historical') return 'Historical';
   if (source === 'legacy') return 'Legacy record';
   return 'Online';
+}
+
+function formatStatus(status: OrderTransactionItem['status']): string {
+  if (status === 'Completed') return 'Done';
+  if (status === 'Cancelled') return 'Canceled';
+  return status;
+}
+
+function statusClass(status: OrderTransactionItem['status']): string {
+  if (status === 'Completed') return 'bg-[#EAF5EC] text-[#356348]';
+  if (status === 'Cancelled') return 'bg-[#FFF0EA] text-[#A63A27]';
+  if (status === 'In Progress') return 'bg-[#DCEAF5] text-[#3D6788]';
+  return 'bg-[#FCEBC5] text-[#896613]';
 }
 
 export function LogsPage() {
@@ -66,7 +79,6 @@ export function LogsPage() {
   }, [loadLogs]);
 
   const allLogs = useMemo<LogRow[]>(() => transactions
-    .filter((item) => item.status === 'Completed' || item.status === 'Cancelled')
     .map((item) => ({
       id: item.id,
       source: item.source,
@@ -107,7 +119,7 @@ export function LogsPage() {
         row.quantity,
         row.totalPrice ?? '',
         row.orderDate,
-        row.status === 'Completed' ? 'Done' : 'Canceled',
+        formatStatus(row.status),
         formatSource(row.source),
         row.referenceCode,
       ].map(csvCell).join(',')),
@@ -146,6 +158,8 @@ export function LogsPage() {
         <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter logs">
           {([
             { id: 'All', label: 'All logs' },
+            { id: 'Pending', label: 'Pending' },
+            { id: 'In Progress', label: 'In progress' },
             { id: 'Completed', label: 'Completed' },
             { id: 'Cancelled', label: 'Canceled' },
           ] as const).map((tab) => {
@@ -206,8 +220,8 @@ export function LogsPage() {
                   <td className="px-4 py-3.5 font-medium tabular-nums text-[#151515]">{typeof row.totalPrice === 'number' ? `₱${row.totalPrice.toLocaleString()}` : '—'}</td>
                   <td className="whitespace-nowrap px-4 py-3.5 text-xs tabular-nums text-[#667982]">{row.orderDate}</td>
                   <td className="px-4 py-3.5">
-                    <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${row.status === 'Completed' ? 'bg-[#EAF5EC] text-[#356348]' : 'bg-[#FFF0EA] text-[#A63A27]'}`}>
-                      {row.status === 'Completed' ? 'Done' : 'Canceled'}
+                    <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${statusClass(row.status)}`}>
+                      {formatStatus(row.status)}
                     </span>
                   </td>
                 </tr>

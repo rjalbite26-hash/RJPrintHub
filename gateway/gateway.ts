@@ -75,6 +75,9 @@ const STATE_FIELDS = [
 
 const MAX_REDIS_RESPONSE_BYTES = 512 * 1024;
 const REDIS_TIMEOUT_MS = 850;
+// Firebase link generation plus the email provider can take longer than the
+// gateway's short default timeout, especially on a cold backend instance.
+const EMAIL_DELIVERY_TIMEOUT_MS = 15_000;
 const LOCAL_CACHE_MAX_ENTRIES = 100;
 const LOCAL_RATE_LIMIT_MAX_KEYS = 10_000;
 const CACHEABLE_PATHS = new Set([
@@ -83,6 +86,12 @@ const CACHEABLE_PATHS = new Set([
   '/api/blog-photos',
   '/api/blog-posts',
   '/api/reviews',
+]);
+const EMAIL_DELIVERY_PATHS = new Set([
+  '/api/auth/email/signup',
+  '/api/auth/email/verification/resend',
+  '/api/auth/password/forgot',
+  '/api/auth/profile/email/change',
 ]);
 const PUBLIC_SERVICE_REVIEWS_KEY = '/api/service-reviews?scope=all';
 const SAFE_RETRY_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -713,6 +722,9 @@ export async function handleGateway(
   const invalidRequest = validateTargetRequest(request, settings, requestId);
   if (invalidRequest) return invalidRequest;
   const requestUrl = new URL(request.url);
+  const requestTimeoutMs = EMAIL_DELIVERY_PATHS.has(requestUrl.pathname)
+    ? Math.max(settings.requestTimeoutMs, EMAIL_DELIVERY_TIMEOUT_MS)
+    : settings.requestTimeoutMs;
   const mayRetry = isSafeToRetry(request.method) || isIdempotentInquirySubmission(request);
   let requestBytes = 0;
   try {
@@ -769,7 +781,7 @@ export async function handleGateway(
         ...(request.method !== 'GET' && request.method !== 'HEAD' && request.body
           ? { body: replayableBody?.slice(0) ?? request.body, duplex: 'half' } as RequestInit
           : {}),
-        signal: AbortSignal.timeout(settings.requestTimeoutMs),
+        signal: AbortSignal.timeout(requestTimeoutMs),
         redirect: 'manual',
       });
       const latencyMs = Math.max(0, now() - targetStartedAt);

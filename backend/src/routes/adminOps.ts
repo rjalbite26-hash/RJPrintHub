@@ -528,7 +528,9 @@ function aggregateOrderCustomers(
     const oldest = customerOrders[customerOrders.length - 1]!;
     const profileId = customerKey.startsWith('customer:') ? customerKey.slice('customer:'.length) : '';
     const profile = profilesById.get(profileId);
-    const completedOrders = customerOrders.filter((order) => order.status === 'Completed');
+    // A completed order may later be reopened for follow-up. Its retained
+    // completion timestamp still makes the transaction part of Customer Records.
+    const completedOrders = customerOrders.filter((order) => order.status === 'Completed' || Boolean(order.completedAt));
     const sourceTypes = [...new Set(customerOrders.map((order) => order.source))];
     const sourceType = sourceTypes.some((source) => source === 'online' || source === 'legacy')
       ? 'online'
@@ -1264,6 +1266,33 @@ export function createAdminOpsRouter(store: BackendStore): Router {
     res.json({ transactions: filtered, total: filtered.length });
   });
 
+  router.delete('/order-transactions/:id', requireAdminSession(store, {
+    minStage: 'mfa_verified',
+    allowedRoles: ['owner', 'admin'],
+    requireReauthMinutes: 5,
+  }), async (req: AuthenticatedAdminRequest, res) => {
+    const id = cleanText(req.params.id);
+    const existing = (await store.listOrderTransactions()).find((order) => order.id === id);
+    if (!existing) {
+      res.status(404).json({ error: 'Order record not found.' });
+      return;
+    }
+    const deleted = await store.deleteOrderTransaction(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Order record was already removed.' });
+      return;
+    }
+    await store.appendActivityLog({
+      actorType: 'admin', actorId: req.admin!.id, actorIdentity: req.admin!.email,
+      category: 'orders', action: 'ORDER_TRANSACTION_DELETED',
+      description: `Deleted ${existing.source} order ${existing.referenceCode} for ${existing.customerName}.`,
+      targetType: 'order_transaction', targetId: existing.id,
+      metadata: { source: existing.source, referenceCode: existing.referenceCode, customerName: existing.customerName },
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ deletedId: id, source: existing.source, referenceCode: existing.referenceCode });
+  });
+
   // Message Management (CRM)
   router.get('/inquiries', async (req, res) => {
     const search = cleanText(req.query.search);
@@ -1637,7 +1666,26 @@ export function createAdminOpsRouter(store: BackendStore): Router {
     res.status(201).json(saved);
   });
 
-  router.get('/users', async (req, res) => {
+  router.get('/users/notifications', async (req: AuthenticatedAdminRequest, res) => {
+    const seenAt = await store.getUserManagementSeenAt(req.admin!.id);
+    const newUsers = await store.countNewCustomerAccounts(seenAt);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ newUsers, seenAt });
+  });
+
+  router.post('/users/seen', async (req: AuthenticatedAdminRequest, res) => {
+    const seenAt = new Date().toISOString();
+    await store.markUserManagementSeen(req.admin!.id, seenAt);
+    await store.appendActivityLog({
+      actorType: 'admin', actorId: req.admin!.id, actorIdentity: req.admin!.email,
+      category: 'customer_accounts', action: 'USER_MANAGEMENT_OPENED',
+      description: 'Viewed registered customer accounts.', targetType: 'customer_account', targetId: null, metadata: {},
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ seenAt });
+  });
+
+  router.get('/users', async (req: AuthenticatedAdminRequest, res) => {
     const search = cleanText(req.query.search);
     const page = Math.max(1, Number(req.query.page ?? 1) || 1);
     const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize ?? 25) || 25));
@@ -1652,11 +1700,55 @@ export function createAdminOpsRouter(store: BackendStore): Router {
         signInMethod: account.googleSub ? 'Google' : 'Email and password',
         createdAt: account.createdAt,
         lastLoginAt: account.lastLoginAt,
+        accountStatus: account.accountStatus ?? 'active',
+        statusReason: account.statusReason ?? null,
       };
     });
     const total = registeredUsers.length;
     const users = registeredUsers.slice((page - 1) * pageSize, page * pageSize);
     res.json({ users, total, page, pageSize });
+  });
+
+  router.patch('/users/:id/status', requireAdminSession(store, {
+    minStage: 'mfa_verified', allowedRoles: ['owner', 'admin'], requireReauthMinutes: 5,
+  }), async (req: AuthenticatedAdminRequest, res) => {
+    const id = cleanText(req.params.id);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const status = body.status;
+    const reason = cleanText(body.reason).slice(0, 500) || null;
+    if (!isValidId(id) || (status !== 'active' && status !== 'banned') || (body.reason !== undefined && typeof body.reason !== 'string')) {
+      res.status(400).json({ error: 'Choose a valid account status and optional reason.' });
+      return;
+    }
+    const account = await store.setCustomerAccountStatus(id, status, reason);
+    if (!account) { res.status(404).json({ error: 'Customer account not found.' }); return; }
+    await store.appendActivityLog({
+      actorType: 'admin', actorId: req.admin!.id, actorIdentity: req.admin!.email,
+      category: 'customer_accounts', action: status === 'banned' ? 'CUSTOMER_ACCOUNT_BANNED' : 'CUSTOMER_ACCOUNT_UNBANNED',
+      description: `${status === 'banned' ? 'Banned' : 'Unbanned'} customer account ${account.email}.`,
+      targetType: 'customer_account', targetId: account.id,
+      metadata: { status, reason: status === 'banned' ? reason : null, sessionsRevoked: status === 'banned' },
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ user: { id: account.id, accountStatus: account.accountStatus ?? status, statusReason: account.statusReason ?? null } });
+  });
+
+  router.delete('/users/:id', requireAdminSession(store, {
+    minStage: 'mfa_verified', allowedRoles: ['owner', 'admin'], requireReauthMinutes: 5,
+  }), async (req: AuthenticatedAdminRequest, res) => {
+    const id = cleanText(req.params.id);
+    if (!isValidId(id)) { res.status(400).json({ error: 'Invalid customer account identifier.' }); return; }
+    const account = await store.removeCustomerAccount(id);
+    if (!account) { res.status(404).json({ error: 'Customer account not found.' }); return; }
+    await store.appendActivityLog({
+      actorType: 'admin', actorId: req.admin!.id, actorIdentity: req.admin!.email,
+      category: 'customer_accounts', action: 'CUSTOMER_ACCOUNT_REMOVED',
+      description: `Removed customer login account ${account.email}; order history was retained.`,
+      targetType: 'customer_account', targetId: account.id,
+      metadata: { emailHashStored: true, orderHistoryRetained: true, reviewsRetained: true },
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ removedId: id, orderHistoryRetained: true });
   });
 
   // Walk-in transactions are kept separate from online profiles and inquiries.
@@ -1692,6 +1784,11 @@ export function createAdminOpsRouter(store: BackendStore): Router {
     }
     if (productService.length < 2 || productService.length > 160 || !isSafeText(productService)) {
       res.status(400).json({ error: 'Enter a product or service (2–160 characters).' });
+      return;
+    }
+    const activeServiceNames = new Set((await store.getServices()).filter((service) => service.isActive && !service.isDeleted).map((service) => service.serviceName));
+    if (!activeServiceNames.has(productService)) {
+      res.status(400).json({ error: 'Choose an active product or service from Services Setup.' });
       return;
     }
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100000) {
@@ -1767,6 +1864,13 @@ export function createAdminOpsRouter(store: BackendStore): Router {
       orderDate: body.orderDate === undefined ? existing.orderDate : cleanText(body.orderDate),
       completionStatus: (body.completionStatus === undefined ? existing.completionStatus : cleanText(body.completionStatus)) as WalkInCompletionStatus,
     };
+    if (merged.productService !== existing.productService) {
+      const activeServiceNames = new Set((await store.getServices()).filter((service) => service.isActive && !service.isDeleted).map((service) => service.serviceName));
+      if (!activeServiceNames.has(merged.productService)) {
+        res.status(400).json({ error: 'Choose an active product or service from Services Setup.' });
+        return;
+      }
+    }
     if (merged.customerName.length < 2 || merged.customerName.length > 100 || !isSafeText(merged.customerName)) {
       res.status(400).json({ error: 'Enter a valid customer name (2–100 characters).' });
       return;
@@ -1866,7 +1970,11 @@ export function createAdminOpsRouter(store: BackendStore): Router {
     if (scope === 'customer-records') {
       const source = cleanText(req.query.source) || 'all';
       const [orders, profiles] = await Promise.all([store.listOrderTransactions(), store.listClients()]);
-      let records = aggregateOrderCustomers(orders, profiles);
+      // Customer Records represents customers who have completed at least one
+      // transaction. Keep the rest of their orders in the aggregate so the
+      // customer history and latest-order summary remain complete.
+      let records = aggregateOrderCustomers(orders, profiles)
+        .filter((record) => record.client.completedOrderCount > 0);
       if (source === 'online') {
         records = records.filter((record) => record.client.sourceTypes.some((kind) => kind === 'online' || kind === 'legacy'));
       } else if (source === 'walk-in') {
@@ -2026,6 +2134,26 @@ export function createAdminOpsRouter(store: BackendStore): Router {
     const withCounts = enriched.slice((page - 1) * pageSize, page * pageSize);
 
     res.json({ clients: withCounts, total, page, pageSize });
+  });
+
+  router.delete('/clients/:id/records', requireAdminSession(store, {
+    minStage: 'mfa_verified', allowedRoles: ['owner', 'admin'], requireReauthMinutes: 5,
+  }), async (req: AuthenticatedAdminRequest, res) => {
+    const id = cleanText(req.params.id);
+    const [orders, profiles] = await Promise.all([store.listOrderTransactions(), store.listClients()]);
+    const record = aggregateOrderCustomers(orders, profiles).find((item) => item.client.id === id);
+    if (!record) { res.status(404).json({ error: 'Customer order records not found.' }); return; }
+    const deleted = await store.deleteOrderTransactions(record.orders.map((order) => order.id));
+    if (deleted.length === 0) { res.status(404).json({ error: 'No customer order records could be removed.' }); return; }
+    await store.appendActivityLog({
+      actorType: 'admin', actorId: req.admin!.id, actorIdentity: req.admin!.email,
+      category: 'orders', action: 'CUSTOMER_ORDER_RECORDS_DELETED',
+      description: `Deleted ${deleted.length} of ${record.orders.length} order record(s) for ${record.client.fullName}. The customer login account was not changed.`,
+      targetType: 'customer_record', targetId: id,
+      metadata: { requestedCount: record.orders.length, deletedCount: deleted.length, sources: [...new Set(deleted.map((order) => order.source))], referenceCodes: deleted.map((order) => order.referenceCode), customerAccountUntouched: true },
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ deletedCount: deleted.length, requestedCount: record.orders.length, partial: deleted.length !== record.orders.length });
   });
 
   router.get('/clients/:id', async (req, res) => {

@@ -158,6 +158,8 @@ export interface RegisteredUserItem {
   signInMethod: 'Google' | 'Email and password';
   createdAt: string;
   lastLoginAt: string;
+  accountStatus: 'active' | 'banned';
+  statusReason?: string | null;
 }
 
 export interface ActiveSessionItem {

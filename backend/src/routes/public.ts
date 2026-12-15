@@ -233,6 +233,11 @@ export function createPublicRouter(store: BackendStore): Router {
       res.clearCookie(CUSTOMER_COOKIE_NAME, customerCookieOptions);
       return null;
     }
+    if (account.accountStatus === 'banned') {
+      await store.revokeCustomerSession(customerSession.id);
+      res.clearCookie(CUSTOMER_COOKIE_NAME, customerCookieOptions);
+      return null;
+    }
     if (!allowUnverified && !(account.emailVerified ?? Boolean(account.googleSub))) return null;
     if (Date.now() - new Date(customerSession.lastActiveAt).getTime() > 60_000) {
       await store.updateCustomerSession(customerSession.id, { lastActiveAt: new Date().toISOString() });
@@ -631,6 +636,10 @@ export function createPublicRouter(store: BackendStore): Router {
       res.status(400).json({ error: 'Enter a valid email address.' });
       return;
     }
+    if (await store.findRemovedCustomerRestriction({ email })) {
+      res.status(403).json({ code: 'ACCOUNT_REMOVED', error: 'This customer login account was removed. Contact the shop if you need help accessing your retained order history.' });
+      return;
+    }
     if (
       firstName.length < 1 || firstName.length > 60 || !isSafeText(firstName) ||
       lastName.length < 1 || lastName.length > 60 || !isSafeText(lastName) ||
@@ -748,8 +757,16 @@ export function createPublicRouter(store: BackendStore): Router {
     const passwordMatches = account?.passwordHash
       ? await verifyCustomerPassword(password, account.passwordHash)
       : false;
+    if (!account && await store.findRemovedCustomerRestriction({ email })) {
+      res.status(403).json({ code: 'ACCOUNT_REMOVED', error: 'This customer login account was removed by the RJ Print HUB administrator. You no longer have access to this account.' });
+      return;
+    }
     if (!account || !passwordMatches) {
       res.status(401).json({ error: 'Email or password is incorrect. Google-only accounts can use Continue with Google.' });
+      return;
+    }
+    if (account.accountStatus === 'banned') {
+      res.status(403).json({ code: 'ACCOUNT_BANNED', error: 'This customer account is currently restricted. Contact the shop if you believe this is a mistake.' });
       return;
     }
 
@@ -1188,6 +1205,18 @@ export function createPublicRouter(store: BackendStore): Router {
       return;
     }
 
+    const removedRestriction = await store.findRemovedCustomerRestriction({ email, googleSub });
+    if (removedRestriction) {
+      res.status(403).json({ code: 'ACCOUNT_REMOVED', error: 'This customer login account was removed. Contact the shop if you need help accessing your retained order history.' });
+      return;
+    }
+    const existingGoogleAccount = await store.findCustomerAccountByGoogleSub(googleSub);
+    const existingEmailAccount = existingGoogleAccount ?? await store.findCustomerAccountByEmail(email);
+    if (existingEmailAccount?.accountStatus === 'banned') {
+      res.status(403).json({ code: 'ACCOUNT_BANNED', error: 'This customer account is currently restricted. Contact the shop if you believe this is a mistake.' });
+      return;
+    }
+
     const account = await store.upsertGoogleCustomer({
       googleSub,
       email,
@@ -1490,6 +1519,27 @@ export function createPublicRouter(store: BackendStore): Router {
   });
 
   router.get('/auth/customer/me', async (req, res) => {
+    const rawToken = req.cookies?.[CUSTOMER_COOKIE_NAME];
+    if (typeof rawToken === 'string' && rawToken) {
+      const sessionTokenHash = sha256Hex(rawToken);
+      const removed = await store.findRemovedCustomerRestriction({ sessionTokenHash });
+      if (removed) {
+        res.clearCookie(CUSTOMER_COOKIE_NAME, customerCookieOptions);
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(403).json({ code: 'ACCOUNT_REMOVED', error: 'This customer login account was removed. Contact the shop if you need help accessing your retained order history.' });
+        return;
+      }
+      const storedSession = await store.findCustomerSessionByTokenHash(sessionTokenHash);
+      if (storedSession) {
+        const account = await store.findCustomerAccountById(storedSession.customerAccountId);
+        if (account?.accountStatus === 'banned') {
+          res.clearCookie(CUSTOMER_COOKIE_NAME, customerCookieOptions);
+          res.setHeader('Cache-Control', 'no-store');
+          res.status(403).json({ code: 'ACCOUNT_BANNED', error: 'This customer account is currently restricted. Contact the shop if you believe this is a mistake.' });
+          return;
+        }
+      }
+    }
     const account = await getCustomerAccount(req, res, true);
     if (!account) {
       // This endpoint also hydrates an optional customer session on public

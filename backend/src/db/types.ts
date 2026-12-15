@@ -4,6 +4,7 @@ export type ClientOrderStatus = 'Pending' | 'Done' | 'Cancelled';
 export type WalkInPaymentStatus = 'Paid' | 'Unpaid' | 'Partially Paid';
 export type WalkInCompletionStatus = 'Pending' | 'In Progress' | 'Completed';
 export type AuthStage = 'password_ok' | 'pin_ok' | 'mfa_verified';
+export type CustomerAccountStatus = 'active' | 'banned';
 
 export type ServiceOrderFieldKind = 'select' | 'text' | 'number' | 'checkbox' | 'date' | 'textarea' | 'artwork';
 export type ServiceOrderFieldValidation = 'whole-number' | 'positive-whole-number' | 'calendar-year' | 'today-or-future';
@@ -83,6 +84,14 @@ export interface CustomerAccountRecord {
   avatarUrl?: string;
   lastLoginAt: string;
   createdAt: string;
+  accountStatus?: CustomerAccountStatus;
+  statusReason?: string | null;
+  statusUpdatedAt?: string | null;
+}
+
+export interface CustomerAccountRestriction {
+  status: 'removed';
+  reason: string | null;
 }
 
 export interface CustomerSessionRecord {
@@ -332,7 +341,7 @@ export interface ReviewRecord {
 export interface ServiceReviewRecord {
   id: string;
   inquiryId: string;
-  customerAccountId: string;
+  customerAccountId: string | null;
   serviceId: string;
   authorName: string;
   authorAvatarUrl?: string;
@@ -391,6 +400,12 @@ export interface BackendStore {
   saveShopHours(schedule: ShopHourDayRecord[], updatedByAdminId: string): Promise<ShopHoursRecord>;
   listAdmins(): Promise<AdminRecord[]>;
   listCustomerAccounts(search?: string): Promise<CustomerAccountRecord[]>;
+  countNewCustomerAccounts(since: string | null): Promise<number>;
+  getUserManagementSeenAt(adminId: string): Promise<string | null>;
+  markUserManagementSeen(adminId: string, seenAt: string): Promise<void>;
+  setCustomerAccountStatus(id: string, status: CustomerAccountStatus, reason: string | null): Promise<CustomerAccountRecord | null>;
+  removeCustomerAccount(id: string): Promise<CustomerAccountRecord | null>;
+  findRemovedCustomerRestriction(input: { email?: string; googleSub?: string; sessionTokenHash?: string }): Promise<CustomerAccountRestriction | null>;
   linkCustomerAccountToCustomer(email: string, customerId: string): Promise<void>;
   findAdminByEmail(email: string): Promise<AdminRecord | null>;
   findAdminById(id: string): Promise<AdminRecord | null>;
@@ -411,6 +426,7 @@ export interface BackendStore {
   }): Promise<CustomerAccountRecord>;
   findCustomerAccountById(id: string): Promise<CustomerAccountRecord | null>;
   findCustomerAccountByEmail(email: string): Promise<CustomerAccountRecord | null>;
+  findCustomerAccountByGoogleSub(googleSub: string): Promise<CustomerAccountRecord | null>;
   updateCustomerEmailVerified(email: string): Promise<void>;
   updateCustomerOnboarding(input: {
     email: string;
@@ -499,6 +515,8 @@ export interface BackendStore {
   deleteAllMessageHistory(): Promise<{ deletedCount: number }>;
   listClients(search?: string): Promise<CustomerRecord[]>;
   listOrderTransactions(): Promise<OrderTransactionRecord[]>;
+  deleteOrderTransaction(id: string): Promise<OrderTransactionRecord | null>;
+  deleteOrderTransactions(ids: string[]): Promise<OrderTransactionRecord[]>;
   listWalkInOrders(input?: { search?: string; page?: number; pageSize?: number }): Promise<{ orders: WalkInOrderRecord[]; total: number }>;
   getWalkInOrderById(id: string): Promise<WalkInOrderRecord | null>;
   createWalkInOrder(input: Omit<WalkInOrderRecord, 'id' | 'referenceCode' | 'createdAt' | 'updatedAt' | 'statusUpdatedAt' | 'completedAt'>): Promise<WalkInOrderRecord>;

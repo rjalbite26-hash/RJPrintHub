@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Download, Eye, FileSpreadsheet, FileText, LockKeyhole, Pencil, Search, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Download, FileSpreadsheet, FileText, MoreVertical, Pencil, Search, Trash2, X } from 'lucide-react';
 import { AdminModal } from '../components/AdminModal';
 import { WalkInOrdersPanel } from '../components/WalkInOrdersPanel';
 import { apiRequest, getCachedApiResponse, SERVICE_NAMES } from '../lib/api';
@@ -201,13 +201,18 @@ export function ClientsPage() {
   const [detailTab, setDetailTab] = useState<CustomerDetailTab>('overview');
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [recordMenuId, setRecordMenuId] = useState<string | null>(null);
+  const [deleteRecordTarget, setDeleteRecordTarget] = useState<{ client: ClientItem; orders: OrderTransactionItem[] } | null>(null);
+  const [deleteRecordBusy, setDeleteRecordBusy] = useState(false);
+  const deleteRecordBusyRef = useRef(false);
+  const [deleteOrderTarget, setDeleteOrderTarget] = useState<OrderTransactionItem | null>(null);
+  const [deleteOrderBusy, setDeleteOrderBusy] = useState(false);
+  const deleteOrderBusyRef = useRef(false);
+  const [editingWalkIn, setEditingWalkIn] = useState<WalkInOrderItem | null>(null);
+  const [walkInSaving, setWalkInSaving] = useState(false);
+  const walkInSavingRef = useRef(false);
+  const [walkInEditError, setWalkInEditError] = useState<string | null>(null);
 
-  const [formOpen, setFormOpen] = useState(false);
-  const [editing, setEditing] = useState<ClientItem | null>(null);
-  const [fullName, setFullName] = useState('');
-  const [contactInfo, setContactInfo] = useState('');
-  const [notes, setNotes] = useState('');
-  const [formError, setFormError] = useState<string | null>(null);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [exportFormat, setExportFormat] = useState<CustomerExportFormat>('excel');
   const [exportAllRecords, setExportAllRecords] = useState(false);
@@ -253,6 +258,91 @@ export function ClientsPage() {
     ? 'Loading'
     : detailProfile?.accountStatus ?? (detailError ? 'Unavailable' : 'Guest');
 
+  async function prepareDeleteCustomerRecords(client: ClientItem) {
+    setError(null);
+    try {
+      const detail = await apiRequest<{ client: ClientItem; orders?: OrderTransactionItem[] }>(`/api/admin/clients/${encodeURIComponent(client.id)}`);
+      setDeleteRecordTarget({ client, orders: detail.orders ?? [] });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load this customer’s order records.');
+    }
+  }
+
+  async function confirmDeleteCustomerRecords() {
+    if (!deleteRecordTarget || deleteRecordBusyRef.current) return;
+    deleteRecordBusyRef.current = true;
+    setDeleteRecordBusy(true);
+    const currentId = deleteRecordTarget.client.id;
+    try {
+      const result = await apiRequest<{ deletedCount: number; requestedCount: number; partial: boolean }>(
+        `/api/admin/clients/${encodeURIComponent(currentId)}/records`, { method: 'DELETE' },
+      );
+      setDeleteRecordTarget(null);
+      if (selectedDetail?.client.id === currentId) setSelectedDetail(null);
+      setNotice(result.partial
+        ? `Deleted ${result.deletedCount} of ${result.requestedCount} order records. Reloading to show the remaining records.`
+        : `Deleted ${result.deletedCount} order record${result.deletedCount === 1 ? '' : 's'} for ${deleteRecordTarget.client.fullName}. The online account was not changed.`);
+      await loadClients();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete this customer’s order records.');
+    } finally {
+      deleteRecordBusyRef.current = false;
+      setDeleteRecordBusy(false);
+    }
+  }
+
+  async function confirmDeleteOrderRecord() {
+    if (!deleteOrderTarget || deleteOrderBusyRef.current) return;
+    deleteOrderBusyRef.current = true;
+    setDeleteOrderBusy(true);
+    const currentId = selectedDetail?.client.id;
+    try {
+      await apiRequest(`/api/admin/order-transactions/${encodeURIComponent(deleteOrderTarget.id)}`, { method: 'DELETE' });
+      setDeleteOrderTarget(null);
+      setNotice(`Deleted order ${deleteOrderTarget.referenceCode}.`);
+      await loadClients();
+      if (currentId) await inspectClient(currentId, 'history');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete this order record.');
+    } finally {
+      deleteOrderBusyRef.current = false;
+      setDeleteOrderBusy(false);
+    }
+  }
+
+  async function saveWalkInOrder(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingWalkIn || walkInSavingRef.current) return;
+    walkInSavingRef.current = true;
+    setWalkInSaving(true);
+    setWalkInEditError(null);
+    const currentId = selectedDetail?.client.id;
+    try {
+      const result = await apiRequest<{ order: WalkInOrderItem }>(`/api/admin/walk-in-orders/${encodeURIComponent(editingWalkIn.id)}`, {
+        method: 'PATCH',
+        body: {
+          customerName: editingWalkIn.customerName,
+          contactNumber: editingWalkIn.contactNumber,
+          productService: editingWalkIn.productService,
+          quantity: editingWalkIn.quantity,
+          totalAmount: editingWalkIn.totalAmount,
+          paymentStatus: editingWalkIn.paymentStatus,
+          orderDate: editingWalkIn.orderDate,
+          completionStatus: editingWalkIn.completionStatus,
+        },
+      });
+      setEditingWalkIn(null);
+      setNotice(`Walk-in order ${result.order.referenceCode} updated.`);
+      await loadClients();
+      if (currentId) await inspectClient(currentId, 'history');
+    } catch (err) {
+      setWalkInEditError(err instanceof Error ? err.message : 'Unable to update this walk-in order.');
+    } finally {
+      walkInSavingRef.current = false;
+      setWalkInSaving(false);
+    }
+  }
+
   function renderCustomerOrder(order: OrderTransactionItem) {
     const serviceName = order.serviceId ? SERVICE_NAMES[order.serviceId] || order.serviceId : order.orderItem;
     const statusText = order.status === 'Cancelled' ? 'Canceled' : order.status;
@@ -272,7 +362,16 @@ export function ClientsPage() {
             </p>
             <p className="mt-1 font-semibold text-[#151515]">{order.orderItem || serviceName}</p>
           </div>
-          <span className={`inline-flex shrink-0 rounded-full border px-2.5 py-1 text-xs font-semibold ${statusClass}`}>{statusText}</span>
+          <div className="flex shrink-0 items-center gap-2">
+            <span className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold ${statusClass}`}>{statusText}</span>
+            <div className="relative">
+              <button type="button" aria-label={`Order actions for ${order.referenceCode}`} aria-haspopup="menu" aria-expanded={recordMenuId === order.id} onClick={(event) => { event.stopPropagation(); setRecordMenuId((current) => current === order.id ? null : order.id); }} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-[#536F79] hover:bg-[#F5FAFC]"><MoreVertical className="h-5 w-5" aria-hidden="true" /></button>
+              {recordMenuId === order.id && <><button type="button" aria-label="Close order actions" className="fixed inset-0 z-20 cursor-default" onClick={() => setRecordMenuId(null)} /><div role="menu" className="absolute right-0 z-30 mt-1 w-48 rounded-xl border border-[#DCE8ED] bg-white p-1.5 shadow-lg">
+                {order.source === 'walk-in' && <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); const now = order.createdAt || new Date().toISOString(); setEditingWalkIn({ id: order.id.replace(/^walk-in:/, ''), referenceCode: order.referenceCode, customerName: order.customerName, contactNumber: order.contactInfo, productService: order.orderItem, quantity: order.quantity, totalAmount: order.totalAmount ?? 0, paymentStatus: order.paymentStatus ?? 'Unpaid', orderDate: order.orderDate.slice(0, 10), completionStatus: order.status === 'Completed' ? 'Completed' : order.status === 'In Progress' ? 'In Progress' : 'Pending', statusUpdatedAt: order.statusUpdatedAt, completedAt: order.completedAt, createdAt: now, updatedAt: now }); setWalkInEditError(null); setRecordMenuId(null); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-[#536F79] hover:bg-[#F5FAFC]"><Pencil className="h-4 w-4" />Edit walk-in order</button>}
+                <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); setDeleteOrderTarget(order); setRecordMenuId(null); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-[#A63A27] hover:bg-[#FFF0EA]"><Trash2 className="h-4 w-4" />Delete Record</button>
+              </div></>}
+            </div>
+          </div>
         </div>
         <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-[#F0F5F7] pt-3 text-sm sm:grid-cols-4">
           <div><dt className="text-xs text-[#667982]">Order date</dt><dd className="mt-1 font-medium text-[#151515]">{formatRecordDate(order.orderDate)}</dd></div>
@@ -335,10 +434,10 @@ export function ClientsPage() {
     return startVisiblePolling(() => refreshSelectedDetail().catch(() => undefined), 15_000);
   }, [selectedDetail?.client.id]);
 
-  async function inspectClient(id: string) {
+  async function inspectClient(id: string, initialTab: CustomerDetailTab = 'overview') {
     setError(null);
     setDetailError(null);
-    setDetailTab('overview');
+    setDetailTab(initialTab);
     setDetailLoading(true);
     const rowClient = clients.find((client) => client.id === id);
     if (rowClient) setSelectedDetail({ client: rowClient, inquiries: [], orders: [] });
@@ -351,46 +450,6 @@ export function ClientsPage() {
       setDetailError(err instanceof Error ? err.message : 'Unable to load this customer’s details.');
     } finally {
       setDetailLoading(false);
-    }
-  }
-
-  function openForm(client: ClientItem) {
-    setEditing(client);
-    setFullName(client.fullName);
-    setContactInfo(client.contactInfo);
-    setNotes(client.notes);
-    setFormError(null);
-    setFormOpen(true);
-  }
-
-  async function handleSaveClient(e: FormEvent) {
-    e.preventDefault();
-    setFormError(null);
-
-    if (fullName.trim().length < 2) {
-      setFormError('Enter a valid customer name.');
-      return;
-    }
-
-    if (!editing) {
-      setFormError('Customer profiles are created from completed orders.');
-      return;
-    }
-
-    try {
-      await apiRequest(`/api/admin/clients/${encodeURIComponent(editing.id)}`, {
-        method: 'PATCH',
-        body: {
-          fullName: fullName.trim(),
-          contactInfo: contactInfo.trim(),
-          notes: notes.trim(),
-        },
-      });
-      setFormOpen(false);
-      setNotice('Customer profile updated. Completed orders remain in the history.');
-      await loadClients();
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Unable to update this customer profile.');
     }
   }
 
@@ -600,26 +659,12 @@ export function ClientsPage() {
                     <td className="px-4 py-3.5 text-sm text-[#536F79]">{client.contactInfo || '—'}</td>
                     <td className="px-4 py-3.5"><span className="inline-flex rounded-full bg-[#EAF5EC] px-2.5 py-1 text-xs font-semibold text-[#356348]">{client.completedOrderCount ?? 0} {(client.completedOrderCount ?? 0) === 1 ? 'order' : 'orders'}</span></td>
                     <td className="px-4 py-3.5 text-xs text-[#667982] tabular-nums">{client.latestCompletedAt ? formatRecordDate(client.latestCompletedAt) : '—'}</td>
-                    <td className="px-4 py-3.5 text-right" onClick={(e) => e.stopPropagation()}>
-                      <div className="inline-flex items-center justify-end gap-1">
-                        <button type="button" onClick={() => void inspectClient(client.id)} aria-label={`View ${client.fullName} order history`} className="rounded-lg p-2 text-[#087fa1] hover:bg-[#E4F8FC] cursor-pointer"><Eye className="h-4 w-4" /></button>
-                        {!client.id.startsWith('record:') && <button
-                          type="button"
-                          onClick={() => openForm(client)}
-                          aria-label={`Edit profile for ${client.fullName}`}
-                          className="rounded-lg p-2 text-[#667982] hover:bg-[#F5FAFC] hover:text-[#151515] active:bg-[#E4F8FC] active:text-[#0799bf] cursor-pointer"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>}
-                        {(client.completedOrderCount ?? 0) > 0 && <span
-                          title="Customer records with completed orders are retained so their history stays linked."
-                          aria-label={`Completed order history retained for ${client.fullName}`}
-                          className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-[11px] font-medium text-[#667982]"
-                        >
-                          <LockKeyhole className="h-4 w-4" aria-hidden="true" />
-                          <span>History retained</span>
-                        </span>}
-                      </div>
+                    <td className="relative px-4 py-3.5 text-right" onClick={(event) => event.stopPropagation()}>
+                      <button type="button" onClick={() => setRecordMenuId((current) => current === client.id ? null : client.id)} aria-label={`Actions for ${client.fullName}`} aria-haspopup="menu" aria-expanded={recordMenuId === client.id} className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-[#536F79] hover:bg-[#F5FAFC]"><MoreVertical className="h-5 w-5" aria-hidden="true" /></button>
+                      {recordMenuId === client.id && <><button type="button" aria-label="Close customer actions" className="fixed inset-0 z-20 cursor-default" onClick={() => setRecordMenuId(null)} /><div role="menu" className="absolute right-3 z-30 mt-1 w-56 rounded-xl border border-[#DCE8ED] bg-white p-1.5 text-left shadow-lg">
+                        {client.sourceTypes?.includes('walk-in') && <button type="button" role="menuitem" onClick={() => { setRecordMenuId(null); void inspectClient(client.id, 'history'); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-sm text-[#536F79] hover:bg-[#F5FAFC]"><Pencil className="h-4 w-4" aria-hidden="true" />Edit Record</button>}
+                        <button type="button" role="menuitem" onClick={() => { setRecordMenuId(null); void prepareDeleteCustomerRecords(client); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-sm text-[#A63A27] hover:bg-[#FFF0EA]"><Trash2 className="h-4 w-4" />Delete Record</button>
+                      </div></>}
                     </td>
                   </tr>
                 );
@@ -832,70 +877,63 @@ export function ClientsPage() {
         </AdminModal>
       )}
 
-      {/* Right Slide-Over Add/Edit Customer Drawer */}
-      {formOpen && (
-        <AdminModal ariaLabelledBy="client-editor-title" onBackdropClick={() => setFormOpen(false)} className="items-stretch justify-end p-0">
-          <form
-            onSubmit={handleSaveClient}
-            className="flex h-[100dvh] w-full max-w-md flex-col border-l border-[#DCE8ED] bg-white shadow-2xl"
-          >
-            <div className="flex items-center justify-between border-b border-[#F5FAFC] px-6 py-5">
-              <h2 id="client-editor-title" className="text-xl font-bold tracking-tight text-[#151515]">
-                Edit customer profile
-              </h2>
-              <button
-                type="button"
-                onClick={() => setFormOpen(false)}
-                aria-label="Close customer drawer"
-                className="rounded-xl p-1.5 text-[#667982] hover:bg-[#F5FAFC] hover:text-[#151515] cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 space-y-4 overflow-y-auto p-6">
-              {formError && (
-                <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-xs font-medium text-[#DC2626]">
-                  {formError}
-                </div>
-              )}
-
+      {deleteRecordTarget && (
+        <AdminModal role="alertdialog" ariaLabelledBy="delete-customer-records-title" ariaDescribedBy="delete-customer-records-description" onBackdropClick={() => { if (!deleteRecordBusy) setDeleteRecordTarget(null); }} className="p-2 sm:p-4">
+          <section className="w-full max-w-lg rounded-2xl border border-[#DCE8ED] bg-white p-5 shadow-xl sm:p-6">
+            <div className="flex items-start justify-between gap-4">
               <div>
-                <label htmlFor="client-name" className="block text-xs font-semibold text-[#151515]">
-                  Name
-                </label>
-                <input
-                  id="client-name"
-                  required
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Enter customer full name"
-                  className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3.5 text-sm"
-                />
+                <h2 id="delete-customer-records-title" className="text-lg font-bold text-[#151515]">Delete customer records?</h2>
+                <p id="delete-customer-records-description" className="mt-2 text-sm leading-6 text-[#536F79]">
+                  This permanently deletes {deleteRecordTarget.orders.length} transaction record{deleteRecordTarget.orders.length === 1 ? '' : 's'} for <strong>{deleteRecordTarget.client.fullName}</strong>, including online, walk-in, and historical orders. Their website login account and reviews will remain.
+                </p>
               </div>
-
-              <div>
-                <label htmlFor="client-contact-info" className="block text-xs font-semibold text-[#151515]">Contact details</label>
-                <input id="client-contact-info" value={contactInfo} onChange={(e) => setContactInfo(e.target.value)} placeholder="Email or phone number" className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3.5 text-sm" />
-              </div>
-              <div>
-                <label htmlFor="client-notes" className="block text-xs font-semibold text-[#151515]">Customer notes</label>
-                <textarea id="client-notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={4} placeholder="Optional notes about this customer" className="mt-1.5 w-full rounded-xl border border-[#DCE8ED] px-3.5 py-3 text-sm" />
-              </div>
+              <button type="button" aria-label="Close confirmation" disabled={deleteRecordBusy} onClick={() => setDeleteRecordTarget(null)} className="rounded-lg p-2 text-[#667982] hover:bg-[#F5FAFC] disabled:opacity-50"><X className="h-5 w-5" /></button>
             </div>
-
-            <div className="flex justify-end gap-2.5 border-t border-[#F5FAFC] px-6 py-4">
-              <button
-                type="button"
-                onClick={() => setFormOpen(false)}
-                className="rounded-xl border border-[#DCE8ED] px-4 py-2 text-sm text-[#667982] hover:bg-[#F5FAFC] hover:text-[#151515] cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button type="submit" className="btn-admin-submit">
-                Save profile
-              </button>
+            {error && <p role="alert" className="mt-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-sm text-[#B91C1C]">{error}</p>}
+            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button type="button" disabled={deleteRecordBusy} onClick={() => setDeleteRecordTarget(null)} className="min-h-11 rounded-xl border border-[#DCE8ED] px-4 text-sm font-semibold text-[#536F79] hover:bg-[#F5FAFC] disabled:opacity-50">Cancel</button>
+              <button type="button" disabled={deleteRecordBusy} onClick={() => void confirmDeleteCustomerRecords()} className="min-h-11 rounded-xl bg-[#B42318] px-4 text-sm font-semibold text-white hover:bg-[#912018] disabled:opacity-60">{deleteRecordBusy ? 'Deleting…' : 'Delete records'}</button>
             </div>
+          </section>
+        </AdminModal>
+      )}
+
+      {deleteOrderTarget && (
+        <AdminModal role="alertdialog" ariaLabelledBy="delete-order-title" ariaDescribedBy="delete-order-description" onBackdropClick={() => { if (!deleteOrderBusy) setDeleteOrderTarget(null); }} className="p-2 sm:p-4">
+          <section className="w-full max-w-lg rounded-2xl border border-[#DCE8ED] bg-white p-5 shadow-xl sm:p-6">
+            <h2 id="delete-order-title" className="text-lg font-bold text-[#151515]">Delete this order record?</h2>
+            <p id="delete-order-description" className="mt-2 text-sm leading-6 text-[#536F79]">This permanently removes order <strong>{deleteOrderTarget.referenceCode}</strong> ({formatSourceLabel(deleteOrderTarget.source)}) for {deleteOrderTarget.customerName}. The customer login account is not affected.</p>
+            {error && <p role="alert" className="mt-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-sm text-[#B91C1C]">{error}</p>}
+            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button type="button" disabled={deleteOrderBusy} onClick={() => setDeleteOrderTarget(null)} className="min-h-11 rounded-xl border border-[#DCE8ED] px-4 text-sm font-semibold text-[#536F79] hover:bg-[#F5FAFC] disabled:opacity-50">Cancel</button>
+              <button type="button" disabled={deleteOrderBusy} onClick={() => void confirmDeleteOrderRecord()} className="min-h-11 rounded-xl bg-[#B42318] px-4 text-sm font-semibold text-white hover:bg-[#912018] disabled:opacity-60">{deleteOrderBusy ? 'Deleting…' : 'Delete order'}</button>
+            </div>
+          </section>
+        </AdminModal>
+      )}
+
+      {editingWalkIn && (
+        <AdminModal ariaLabelledBy="edit-walk-in-title" onBackdropClick={() => { if (!walkInSaving) setEditingWalkIn(null); }} className="p-2 sm:p-4">
+          <form onSubmit={(event) => void saveWalkInOrder(event)} className="max-h-[calc(100dvh-1rem)] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#DCE8ED] bg-white shadow-xl sm:max-h-[calc(100dvh-2rem)]">
+            <header className="flex items-start justify-between gap-4 border-b border-[#DCE8ED] px-5 py-4 sm:px-6">
+              <div><h2 id="edit-walk-in-title" className="text-lg font-bold text-[#151515]">Edit walk-in order</h2><p className="mt-1 text-sm text-[#667982]">{editingWalkIn.referenceCode} · Walk-in Customer</p></div>
+              <button type="button" disabled={walkInSaving} onClick={() => setEditingWalkIn(null)} aria-label="Close editor" className="rounded-lg p-2 text-[#667982] hover:bg-[#F5FAFC] disabled:opacity-50"><X className="h-5 w-5" /></button>
+            </header>
+            <div className="grid gap-4 p-5 sm:grid-cols-2 sm:p-6">
+              {walkInEditError && <p role="alert" className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-sm text-[#B91C1C] sm:col-span-2">{walkInEditError}</p>}
+              <label className="text-sm font-semibold text-[#536F79]">Customer name<input required minLength={2} maxLength={100} value={editingWalkIn.customerName} onChange={(event) => setEditingWalkIn((current) => current ? { ...current, customerName: event.target.value } : current)} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm font-normal text-[#151515]" /></label>
+              <label className="text-sm font-semibold text-[#536F79]">Contact number<input required minLength={5} maxLength={40} value={editingWalkIn.contactNumber} onChange={(event) => setEditingWalkIn((current) => current ? { ...current, contactNumber: event.target.value } : current)} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm font-normal text-[#151515]" /></label>
+              <label className="text-sm font-semibold text-[#536F79] sm:col-span-2">Product or service<input required minLength={2} maxLength={160} value={editingWalkIn.productService} onChange={(event) => setEditingWalkIn((current) => current ? { ...current, productService: event.target.value } : current)} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm font-normal text-[#151515]" /></label>
+              <label className="text-sm font-semibold text-[#536F79]">Quantity<input type="number" required min={1} max={100000} step={1} value={editingWalkIn.quantity} onChange={(event) => setEditingWalkIn((current) => current ? { ...current, quantity: Number(event.target.value) } : current)} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm font-normal text-[#151515]" /></label>
+              <label className="text-sm font-semibold text-[#536F79]">Total amount (₱)<input type="number" required min={0} max={9999999999.99} step="0.01" value={editingWalkIn.totalAmount} onChange={(event) => setEditingWalkIn((current) => current ? { ...current, totalAmount: Number(event.target.value) } : current)} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm font-normal text-[#151515]" /></label>
+              <label className="text-sm font-semibold text-[#536F79]">Payment status<select value={editingWalkIn.paymentStatus} onChange={(event) => setEditingWalkIn((current) => current ? { ...current, paymentStatus: event.target.value as WalkInOrderItem['paymentStatus'] } : current)} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] bg-white px-3 text-sm font-normal text-[#151515]"><option>Paid</option><option>Unpaid</option><option>Partially Paid</option></select></label>
+              <label className="text-sm font-semibold text-[#536F79]">Order date<input type="date" required value={editingWalkIn.orderDate} onChange={(event) => setEditingWalkIn((current) => current ? { ...current, orderDate: event.target.value } : current)} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm font-normal text-[#151515]" /></label>
+              <label className="text-sm font-semibold text-[#536F79] sm:col-span-2">Order status<select value={editingWalkIn.completionStatus} onChange={(event) => setEditingWalkIn((current) => current ? { ...current, completionStatus: event.target.value as WalkInOrderItem['completionStatus'] } : current)} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] bg-white px-3 text-sm font-normal text-[#151515]"><option>Pending</option><option>In Progress</option><option>Completed</option></select></label>
+            </div>
+            <footer className="flex flex-col-reverse gap-2 border-t border-[#DCE8ED] px-5 py-4 sm:flex-row sm:justify-end sm:px-6">
+              <button type="button" disabled={walkInSaving} onClick={() => setEditingWalkIn(null)} className="min-h-11 rounded-xl border border-[#DCE8ED] px-4 text-sm font-semibold text-[#536F79] hover:bg-[#F5FAFC] disabled:opacity-50">Cancel</button>
+              <button type="submit" disabled={walkInSaving} className="min-h-11 rounded-xl bg-[#0799bf] px-4 text-sm font-semibold text-white hover:bg-[#087fa1] disabled:opacity-60">{walkInSaving ? 'Saving…' : 'Save changes'}</button>
+            </footer>
           </form>
         </AdminModal>
       )}

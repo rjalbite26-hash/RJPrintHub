@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { createPortal } from 'react-dom';
 import { AdminModal } from './AdminModal';
@@ -114,6 +114,7 @@ export function AdminShell() {
   const [openGuideId, setOpenGuideId] = useState<string>('dashboard');
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [profileMenuRendered, setProfileMenuRendered] = useState(false);
   const [profileDetailsOpen, setProfileDetailsOpen] = useState(false);
   const [profileCardPosition, setProfileCardPosition] = useState<{ left: number; top: number; width: number } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -122,11 +123,29 @@ export function AdminShell() {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notificationInquiries, setNotificationInquiries] = useState<InquiryItem[]>([]);
   const [orderRequestCount, setOrderRequestCount] = useState(0);
+  const [newUserCount, setNewUserCount] = useState(0);
   const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
   const mobileDrawerRef = useRef<HTMLElement>(null);
   const mobileDrawerCloseButtonRef = useRef<HTMLButtonElement>(null);
   const profileButtonRef = useRef<HTMLButtonElement>(null);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
+  const profileCloseTimerRef = useRef<number | null>(null);
+  const profileOpenFrameRef = useRef<number | null>(null);
+  const profilePositionFrameRef = useRef<number | null>(null);
   const notificationPanelRef = useRef<HTMLDivElement>(null);
+
+  const closeProfileMenu = useCallback(() => {
+    if (profileOpenFrameRef.current !== null) {
+      cancelAnimationFrame(profileOpenFrameRef.current);
+      profileOpenFrameRef.current = null;
+    }
+    setProfileMenuOpen(false);
+    if (profileCloseTimerRef.current !== null) window.clearTimeout(profileCloseTimerRef.current);
+    profileCloseTimerRef.current = window.setTimeout(() => {
+      setProfileMenuRendered(false);
+      profileCloseTimerRef.current = null;
+    }, 160);
+  }, []);
 
   const unreadNotifications = useMemo(
     () => notificationInquiries.filter(isUnreadForAdmin),
@@ -158,12 +177,66 @@ export function AdminShell() {
         setMobileOpen(false);
         setGuideOpen(false);
         setLogoutModalOpen(false);
-        setProfileMenuOpen(false);
+        closeProfileMenu();
         setProfileDetailsOpen(false);
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
+  }, [closeProfileMenu]);
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+
+    const reposition = () => {
+      if (profilePositionFrameRef.current !== null) cancelAnimationFrame(profilePositionFrameRef.current);
+      profilePositionFrameRef.current = requestAnimationFrame(() => {
+        profilePositionFrameRef.current = null;
+        const button = profileButtonRef.current;
+        if (!button) return;
+        const rect = button.getBoundingClientRect();
+        const width = Math.min(248, window.innerWidth - 24);
+        const height = profileMenuRef.current?.getBoundingClientRect().height ?? 240;
+        const gutter = 12;
+        const isRtl = window.getComputedStyle(document.documentElement).direction === 'rtl';
+        const preferredLeft = isRtl ? rect.left - width - 6 : rect.right + 6;
+        const alternateLeft = isRtl ? rect.right + 6 : rect.left - width - 6;
+        const preferredFits = preferredLeft >= gutter && preferredLeft + width <= window.innerWidth - gutter;
+        const left = preferredFits
+          ? preferredLeft
+          : Math.max(gutter, Math.min(alternateLeft, window.innerWidth - width - gutter));
+        const alignedTop = rect.top + (rect.height - height) / 2;
+        const top = Math.max(gutter, Math.min(alignedTop, window.innerHeight - height - gutter));
+        setProfileCardPosition({ left, top, width });
+      });
+    };
+
+    const closeWhenOutside = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (profileMenuRef.current?.contains(target) || profileButtonRef.current?.contains(target)) return;
+      closeProfileMenu();
+    };
+
+    document.addEventListener('pointerdown', closeWhenOutside);
+    window.addEventListener('resize', reposition);
+    window.addEventListener('scroll', reposition, true);
+    reposition();
+    return () => {
+      document.removeEventListener('pointerdown', closeWhenOutside);
+      window.removeEventListener('resize', reposition);
+      window.removeEventListener('scroll', reposition, true);
+      if (profilePositionFrameRef.current !== null) {
+        cancelAnimationFrame(profilePositionFrameRef.current);
+        profilePositionFrameRef.current = null;
+      }
+    };
+  }, [profileMenuOpen, closeProfileMenu]);
+
+  useEffect(() => () => {
+    if (profileCloseTimerRef.current !== null) window.clearTimeout(profileCloseTimerRef.current);
+    if (profileOpenFrameRef.current !== null) cancelAnimationFrame(profileOpenFrameRef.current);
+    if (profilePositionFrameRef.current !== null) cancelAnimationFrame(profilePositionFrameRef.current);
   }, []);
 
   useEffect(() => {
@@ -218,15 +291,17 @@ export function AdminShell() {
     let active = true;
     const loadNotifications = async () => {
       try {
-        const [messages, requests] = await Promise.all([
+        const [messages, requests, userNotifications] = await Promise.all([
           apiRequest<{ inquiries: InquiryItem[] }>('/api/admin/inquiries?folder=active'),
           apiRequest<{ inquiries: InquiryItem[] }>('/api/admin/inquiries?folder=order-requests&status=All'),
+          apiRequest<{ newUsers: number }>('/api/admin/users/notifications'),
         ]);
         if (active) {
           setNotificationInquiries([...messages.inquiries, ...requests.inquiries]);
           setOrderRequestCount(requests.inquiries.filter((inquiry) =>
             inquiry.status === 'Pending' || inquiry.status === 'Answered',
           ).length);
+          setNewUserCount(userNotifications.newUsers);
         }
       } catch {
         // Keep the last notification snapshot available while the API reconnects.
@@ -316,7 +391,7 @@ export function AdminShell() {
 
   function toggleProfileCard(button: HTMLButtonElement) {
     if (profileMenuOpen) {
-      setProfileMenuOpen(false);
+      closeProfileMenu();
       return;
     }
 
@@ -334,8 +409,16 @@ export function AdminShell() {
     const alignedTop = rect.top + (rect.height - cardHeight) / 2;
     const top = Math.max(gutter, Math.min(alignedTop, window.innerHeight - cardHeight - gutter));
 
+    if (profileCloseTimerRef.current !== null) {
+      window.clearTimeout(profileCloseTimerRef.current);
+      profileCloseTimerRef.current = null;
+    }
     setProfileCardPosition({ left, top, width });
-    setProfileMenuOpen(true);
+    setProfileMenuRendered(true);
+    profileOpenFrameRef.current = requestAnimationFrame(() => {
+      profileOpenFrameRef.current = null;
+      setProfileMenuOpen(true);
+    });
   }
 
 
@@ -361,8 +444,10 @@ export function AdminShell() {
             ? orderRequestCount
             : item.to === '/messages'
               ? unreadMessageCount
+              : item.to === '/users'
+                ? newUserCount
               : 0;
-          const badgeDescription = item.to === '/order-request' ? 'customer order requests' : 'unread messages';
+          const badgeDescription = item.to === '/order-request' ? 'customer order requests' : item.to === '/users' ? 'new customer accounts' : 'unread messages';
           const accessibleLabel = badgeCount > 0 ? `${item.label}, ${badgeCount} ${badgeDescription}` : item.label;
           return (
             <div key={item.to}>
@@ -377,7 +462,7 @@ export function AdminShell() {
               onFocus={() => prefetchAdminPageData(item.to, admin.role === 'owner')}
               onClick={() => {
                 setMobileOpen(false);
-                setProfileMenuOpen(false);
+                closeProfileMenu();
               }}
               className={({ isActive }) => `${navLinkClass(isActive)} ${iconOnly ? 'relative mx-auto h-12 w-12 justify-center px-0 py-0' : 'relative'}`}
             >
@@ -428,7 +513,7 @@ export function AdminShell() {
       </div>
 
       {/* Sidebar actions */}
-      <div className={`mt-1 shrink-0 pt-2 flex items-center gap-1 ${iconOnly ? 'flex-col px-1' : 'justify-between px-2'}`}>
+      <div className={`mt-1 shrink-0 pt-2 ${iconOnly ? 'px-1' : 'px-2'}`}>
         <button
           type="button"
           title={iconOnly ? 'User guide' : undefined}
@@ -437,22 +522,10 @@ export function AdminShell() {
             setMobileOpen(false);
             setGuideOpen(true);
           }}
-          className={`flex items-center gap-3 rounded-2xl py-3 text-[14px] font-normal tracking-tight text-[#667982] hover:bg-[#F5FAFC] hover:text-[#151515] transition-colors cursor-pointer ${iconOnly ? 'h-12 w-12 justify-center px-0' : 'flex-1 px-3.5'}`}
+          className={`flex items-center gap-3 rounded-2xl py-3 text-[14px] font-normal tracking-tight text-[#667982] hover:bg-[#F5FAFC] hover:text-[#151515] transition-colors cursor-pointer ${iconOnly ? 'mx-auto h-12 w-12 justify-center px-0' : 'w-full px-3.5'}`}
         >
           <DuotoneHelpCircleIcon className="h-5 w-5 shrink-0" aria-hidden="true" />
           {!iconOnly && <span>User guide</span>}
-        </button>
-        <button
-          type="button"
-          title="Log out"
-          aria-label="Log out"
-          onClick={() => {
-            setMobileOpen(false);
-            setLogoutModalOpen(true);
-          }}
-          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[#667982] transition-colors hover:text-[#DC2626] cursor-pointer"
-        >
-          <DuotoneLogOutIcon className="h-5 w-5" aria-hidden="true" />
         </button>
       </div>
     </>
@@ -724,19 +797,15 @@ export function AdminShell() {
         </div>
       </main>
 
-      {profileMenuOpen && profileCardPosition && createPortal(
+      {profileMenuRendered && profileCardPosition && createPortal(
         <>
-          <button
-            type="button"
-            aria-label="Close profile actions"
-            className={`fixed inset-0 ${mobileOpen ? 'z-[110]' : 'z-[60]'} cursor-default bg-[#152127]/45 backdrop-blur-sm`}
-            onClick={() => setProfileMenuOpen(false)}
-          />
           <div
             id="admin-profile-actions"
+            ref={profileMenuRef}
             role="menu"
             aria-label="Profile actions"
-            className={`fixed ${mobileOpen ? 'z-[111]' : 'z-[61]'} rounded-[20px] border border-[#DCE8ED] bg-white p-3 text-[#151515] shadow-[0_16px_48px_rgba(21,33,39,0.16)]`}
+            aria-hidden={!profileMenuOpen}
+            className={`fixed z-[160] rounded-[20px] border border-[#DCE8ED] bg-white p-3 text-[#151515] shadow-[0_16px_48px_rgba(21,33,39,0.16)] transition-[opacity,transform] duration-150 ease-out motion-reduce:transition-none ${profileMenuOpen ? 'pointer-events-auto translate-y-0 scale-100 opacity-100' : 'pointer-events-none translate-y-1 scale-[0.98] opacity-0'}`}
             style={{ left: profileCardPosition.left, top: profileCardPosition.top, width: profileCardPosition.width }}
           >
             <div className="flex items-center gap-3 px-2 py-2">
@@ -753,7 +822,7 @@ export function AdminShell() {
               type="button"
               role="menuitem"
               onClick={() => {
-                setProfileMenuOpen(false);
+                closeProfileMenu();
                 setMobileOpen(false);
                 navigate('/settings');
               }}
@@ -766,7 +835,7 @@ export function AdminShell() {
               type="button"
               role="menuitem"
               onClick={() => {
-                setProfileMenuOpen(false);
+                closeProfileMenu();
                 setProfileDetailsOpen(true);
               }}
               className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-[#536F79] transition-colors hover:bg-[#F5FAFC] hover:text-[#151515]"
@@ -778,7 +847,7 @@ export function AdminShell() {
               type="button"
               role="menuitem"
               onClick={() => {
-                setProfileMenuOpen(false);
+                closeProfileMenu();
                 setMobileOpen(false);
                 setLogoutModalOpen(true);
               }}

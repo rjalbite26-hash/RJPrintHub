@@ -161,7 +161,7 @@ function createEngravingTexture(engraving: BambooHairbrushEngraving) {
 
   const text = engraving.text.trim();
   if (text) {
-    const maxWidth = canvas.width * (isHead ? 0.78 : 0.58);
+    const maxWidth = canvas.width * (isHead ? 0.9 : 0.58);
     const maxHeight = canvas.height * 0.62;
     let effectiveFontSize = engraving.fontSize;
     let lines: string[] = [];
@@ -169,10 +169,13 @@ function createEngravingTexture(engraving: BambooHairbrushEngraving) {
 
     for (let attempt = 0; attempt < 32; attempt += 1) {
       context.font = `${effectiveFontSize}px "${engraving.fontFamily}", sans-serif`;
-      lines = wrapEngravingText(context, text, maxWidth);
+      // The brush head is a wide, shallow engraving area. Keep it on one
+      // horizontal line and reduce the font until the whole string fits.
+      lines = isHead ? [text.replace(/\s+/g, ' ')] : wrapEngravingText(context, text, maxWidth);
       lineHeight = effectiveFontSize * 1.15;
       const tallestLine = lines.length * lineHeight;
-      if (tallestLine <= maxHeight && lines.every((line) => context.measureText(line).width <= maxWidth)) break;
+      const fitsWidth = lines.every((line) => context.measureText(line).width <= maxWidth);
+      if (tallestLine <= maxHeight && fitsWidth) break;
       effectiveFontSize *= 0.91;
     }
 
@@ -181,10 +184,10 @@ function createEngravingTexture(engraving: BambooHairbrushEngraving) {
     context.textAlign = 'center';
     context.textBaseline = 'middle';
     const centerX = canvas.width / 2 + (engraving.horizontal / 50) * canvas.width * (isHead ? 0.24 : 0.12);
-    const centerY = canvas.height / 2 + (engraving.vertical / 50) * canvas.height * 0.24;
+    const centerY = canvas.height / 2 + (engraving.vertical / 50) * canvas.height * (isHead ? 0.12 : 0.24);
     const firstLineY = centerY - ((lines.length - 1) * lineHeight) / 2;
     lines.forEach((line, index) => {
-      context.fillText(line, centerX, firstLineY + index * lineHeight);
+      context.fillText(line, centerX, firstLineY + index * lineHeight, maxWidth);
     });
   }
   context.restore();

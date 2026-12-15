@@ -37,6 +37,7 @@ function project([longitude, latitude]: RouteCoordinate, zoom: number): Point {
 
 export function ShopRouteMap({ coordinates, start, startLabel, destination }: ShopRouteMapProps) {
   const mapRef = useRef<HTMLDivElement>(null);
+  const activePointersRef = useRef(new Map<number, Point>());
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -44,12 +45,23 @@ export function ShopRouteMap({ coordinates, start, startLabel, destination }: Sh
     offsetX: number;
     offsetY: number;
   } | null>(null);
+  const pinchRef = useRef<{
+    pointerIds: [number, number];
+    startDistance: number;
+    startZoom: number;
+    fitZoom: number;
+    worldXAtZoomZero: number;
+    worldYAtZoomZero: number;
+    centerXAtStart: number;
+    centerYAtStart: number;
+  } | null>(null);
   const wheelDelta = useRef(0);
   const [size, setSize] = useState({ width: 900, height: 370 });
   const [zoomOffset, setZoomOffset] = useState(0);
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const [failedTiles, setFailedTiles] = useState<Set<string>>(() => new Set());
+  const [settledTiles, setSettledTiles] = useState<Set<string>>(() => new Set());
 
   const bounds = useMemo(() => {
     let minX = Number.POSITIVE_INFINITY;
@@ -85,16 +97,29 @@ export function ShopRouteMap({ coordinates, start, startLabel, destination }: Sh
 
   useEffect(() => {
     const element = mapRef.current;
-    if (!element || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (!entry) return;
-      setSize({
-        width: Math.max(1, Math.round(entry.contentRect.width)),
-        height: Math.max(1, Math.round(entry.contentRect.height)),
-      });
+    if (!element) return;
+    const updateSize = (width: number, height: number) => setSize({
+      width: Math.max(1, Math.round(width)),
+      height: Math.max(1, Math.round(height)),
     });
-    observer.observe(element);
-    return () => observer.disconnect();
+    const measure = () => {
+      const rect = element.getBoundingClientRect();
+      updateSize(rect.width, rect.height);
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(([entry]) => {
+        if (entry) updateSize(entry.contentRect.width, entry.contentRect.height);
+      });
+      observer.observe(element);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    window.addEventListener('orientationchange', measure);
+    return () => {
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('orientationchange', measure);
+    };
   }, []);
 
   useEffect(() => {
@@ -128,6 +153,8 @@ export function ShopRouteMap({ coordinates, start, startLabel, destination }: Sh
 
   function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (event.button !== 0 || (event.target as HTMLElement).closest('button, a')) return;
+    const pointers = activePointersRef.current;
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     dragRef.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -137,9 +164,56 @@ export function ShopRouteMap({ coordinates, start, startLabel, destination }: Sh
     };
     event.currentTarget.setPointerCapture(event.pointerId);
     setDragging(true);
+    if (pointers.size === 2) {
+      const entries = [...pointers.entries()];
+      const [firstId, first] = entries[0]!;
+      const [secondId, second] = entries[1]!;
+      const midpoint = { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 };
+      const rect = event.currentTarget.getBoundingClientRect();
+      const midpointX = midpoint.x - rect.left;
+      const midpointY = midpoint.y - rect.top;
+      const current = interactionRef.current;
+      const worldX = bounds.center.x - current.size.width / 2 - current.dragOffset.x + midpointX;
+      const worldY = bounds.center.y - current.size.height / 2 - current.dragOffset.y + midpointY;
+      pinchRef.current = {
+        pointerIds: [firstId, secondId],
+        startDistance: Math.max(1, Math.hypot(second.x - first.x, second.y - first.y)),
+        startZoom: current.zoom,
+        fitZoom: current.zoom - zoomOffset,
+        worldXAtZoomZero: worldX / 2 ** current.zoom,
+        worldYAtZoomZero: worldY / 2 ** current.zoom,
+        centerXAtStart: bounds.center.x,
+        centerYAtStart: bounds.center.y,
+      };
+      dragRef.current = null;
+    }
   }
 
   function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    if (activePointersRef.current.has(event.pointerId)) {
+      activePointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    }
+    const pinch = pinchRef.current;
+    if (pinch) {
+      const first = activePointersRef.current.get(pinch.pointerIds[0]);
+      const second = activePointersRef.current.get(pinch.pointerIds[1]);
+      if (!first || !second) return;
+      event.preventDefault();
+      const distance = Math.max(1, Math.hypot(second.x - first.x, second.y - first.y));
+      const targetZoom = Math.max(7, Math.min(19, Math.round(pinch.startZoom + Math.log2(distance / pinch.startDistance))));
+      const rect = event.currentTarget.getBoundingClientRect();
+      const midpointX = (first.x + second.x) / 2 - rect.left;
+      const midpointY = (first.y + second.y) / 2 - rect.top;
+      const zoomScale = 2 ** (targetZoom - pinch.startZoom);
+      const worldX = pinch.worldXAtZoomZero * 2 ** targetZoom;
+      const worldY = pinch.worldYAtZoomZero * 2 ** targetZoom;
+      setDragOffset({
+        x: pinch.centerXAtStart * zoomScale - size.width / 2 + midpointX - worldX,
+        y: pinch.centerYAtStart * zoomScale - size.height / 2 + midpointY - worldY,
+      });
+      setZoomOffset(targetZoom - pinch.fitZoom);
+      return;
+    }
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     setDragOffset({
@@ -149,6 +223,19 @@ export function ShopRouteMap({ coordinates, start, startLabel, destination }: Sh
   }
 
   function finishPointerDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    activePointersRef.current.delete(event.pointerId);
+    if (pinchRef.current) {
+      pinchRef.current = null;
+      const remaining = [...activePointersRef.current.entries()][0];
+      if (remaining) {
+        const [pointerId, point] = remaining;
+        dragRef.current = { pointerId, startX: point.x, startY: point.y, offsetX: dragOffset.x, offsetY: dragOffset.y };
+        return;
+      }
+      dragRef.current = null;
+      setDragging(false);
+      return;
+    }
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     dragRef.current = null;
@@ -159,8 +246,13 @@ export function ShopRouteMap({ coordinates, start, startLabel, destination }: Sh
   }
 
   function cancelPointerDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    activePointersRef.current.delete(event.pointerId);
+    if (pinchRef.current) pinchRef.current = null;
     const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      if (activePointersRef.current.size === 0) setDragging(false);
+      return;
+    }
     dragRef.current = null;
     setDragging(false);
   }
@@ -198,14 +290,18 @@ export function ShopRouteMap({ coordinates, start, startLabel, destination }: Sh
   return (
     <div
       ref={mapRef}
-      className={`relative h-[18rem] touch-none select-none overflow-hidden bg-[#E8EFF0] sm:h-[21rem] lg:h-[23rem] ${dragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+      className={`relative h-[18rem] w-full min-w-0 max-w-full touch-none select-none overflow-hidden bg-[#E8EFF0] sm:h-[21rem] lg:h-[23rem] ${dragging ? 'cursor-grabbing' : 'cursor-grab'}`}
       role="group"
       aria-label={`Map showing the driving route from ${startLabel} to RJ Print HUB. Use the mouse wheel to zoom and drag to move the map.`}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={finishPointerDrag}
       onPointerCancel={cancelPointerDrag}
+      onLostPointerCapture={cancelPointerDrag}
     >
+      {tiles.some((tile) => !settledTiles.has(tile.key)) && (
+        <p className="absolute left-2 top-2 z-20 rounded-md bg-white/95 px-2 py-1 text-[10px] font-medium text-[#52636B] shadow-sm" role="status">Loading map…</p>
+      )}
       {tiles.map((tile) => (
         <img
           key={tile.key}
@@ -217,13 +313,19 @@ export function ShopRouteMap({ coordinates, start, startLabel, destination }: Sh
           referrerPolicy="origin"
           className="pointer-events-none absolute max-w-none"
           style={{ left: tile.left, top: tile.top, width: TILE_SIZE, height: TILE_SIZE, zIndex: 0 }}
-          onLoad={() => setFailedTiles((current) => {
-            if (!current.has(tile.key)) return current;
-            const next = new Set(current);
-            next.delete(tile.key);
-            return next;
-          })}
-          onError={() => setFailedTiles((current) => new Set(current).add(tile.key))}
+          onLoad={() => {
+            setSettledTiles((current) => new Set(current).add(tile.key));
+            setFailedTiles((current) => {
+              if (!current.has(tile.key)) return current;
+              const next = new Set(current);
+              next.delete(tile.key);
+              return next;
+            });
+          }}
+          onError={() => {
+            setSettledTiles((current) => new Set(current).add(tile.key));
+            setFailedTiles((current) => new Set(current).add(tile.key));
+          }}
         />
       ))}
       <svg
@@ -264,11 +366,11 @@ export function ShopRouteMap({ coordinates, start, startLabel, destination }: Sh
         </button>
       </div>
       {failedTiles.size > 0 && (
-        <p className="absolute bottom-2 left-2 z-20 rounded-md bg-white/95 px-2 py-1 text-[10px] font-medium text-[#52636B] shadow-sm" role="status">
+        <p className="absolute bottom-12 left-2 z-20 max-w-[calc(100%-1rem)] rounded-md bg-white/95 px-2 py-1 text-[10px] font-medium text-[#52636B] shadow-sm" role="status">
           Some map tiles could not load.
         </p>
       )}
-      <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" className="absolute bottom-2 right-2 z-20 rounded-md bg-white/95 px-2 py-1 text-[10px] text-[#52636B] shadow-sm underline decoration-[#9AAAB0] underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0799bf]">
+      <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" className="absolute bottom-2 left-2 right-2 z-20 mx-auto w-fit max-w-[calc(100%-1rem)] rounded-md bg-white/95 px-2 py-1 text-center text-[9px] leading-4 text-[#52636B] shadow-sm underline decoration-[#9AAAB0] underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0799bf] sm:text-[10px]">
         © OpenStreetMap contributors · Routing by OSRM
       </a>
     </div>

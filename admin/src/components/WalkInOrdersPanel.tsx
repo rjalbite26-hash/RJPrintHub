@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { Eye, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { Eye, MoreVertical, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { AdminModal } from './AdminModal';
 import { apiRequest } from '../lib/api';
 import { startVisiblePolling } from '../lib/visiblePolling';
@@ -76,6 +76,18 @@ export function WalkInOrdersPanel({
   const [viewing, setViewing] = useState<WalkInOrderItem | null>(null);
   const [deleting, setDeleting] = useState<WalkInOrderItem | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
+  const [services, setServices] = useState<Array<{ id: string; serviceName: string; isActive: boolean; basePricePhp?: number | null; pricePhp?: string }>>([]);
+  const [manualTotal, setManualTotal] = useState(false);
+  const [openActionId, setOpenActionId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!visible || services.length) return;
+    let active = true;
+    void apiRequest<{ services: Array<{ id: string; serviceName: string; isActive: boolean; basePricePhp?: number | null; pricePhp?: string }> }>('/api/services')
+      .then((result) => { if (active) setServices(result.services.filter((service) => service.isActive)); })
+      .catch(() => { if (active) setError('Active services could not be loaded. Retry before adding a walk-in record.'); });
+    return () => { active = false; };
+  }, [visible, services.length]);
 
   const loadOrders = useCallback(async (silent = false) => {
     if (!visible) return;
@@ -104,6 +116,7 @@ export function WalkInOrdersPanel({
   function openCreate() {
     setEditing(null);
     setDraft(emptyDraft());
+    setManualTotal(false);
     setIdempotencyKey(crypto.randomUUID());
     setFormError(null);
     setEditorOpen(true);
@@ -121,9 +134,38 @@ export function WalkInOrdersPanel({
       orderDate: order.orderDate,
       completionStatus: order.completionStatus,
     });
+    setManualTotal(true);
     setIdempotencyKey('');
     setFormError(null);
     setEditorOpen(true);
+  }
+
+  function servicePrice(serviceName: string): number | null {
+    const service = services.find((item) => item.serviceName === serviceName);
+    if (!service) return null;
+    if (typeof service.basePricePhp === 'number' && Number.isFinite(service.basePricePhp)) return service.basePricePhp;
+    const fixedPrice = /^\s*₱?\s*([\d,]+(?:\.\d{1,2})?)\s*(?:\/\s*[^–—-]+)?\s*$/u.exec(service.pricePhp ?? '');
+    return fixedPrice ? Number(fixedPrice[1]!.replace(/,/g, '')) : null;
+  }
+
+  function chooseService(productService: string) {
+    const price = servicePrice(productService);
+    setManualTotal(false);
+    setDraft((current) => ({
+      ...current,
+      productService,
+      totalAmount: price === null ? '' : (price * Math.max(1, Number(current.quantity) || 1)).toFixed(2),
+    }));
+  }
+
+  function changeQuantity(quantity: string) {
+    setDraft((current) => ({
+      ...current,
+      quantity,
+      ...(!manualTotal && servicePrice(current.productService) !== null
+        ? { totalAmount: (servicePrice(current.productService)! * Math.max(1, Number(quantity) || 1)).toFixed(2) }
+        : {}),
+    }));
   }
 
   async function saveOrder(event: FormEvent<HTMLFormElement>) {
@@ -143,6 +185,12 @@ export function WalkInOrdersPanel({
       completionStatus: draft.completionStatus,
       ...(!editing ? { idempotencyKey } : {}),
     };
+    if (!editing && !services.some((service) => service.serviceName === payload.productService)) {
+      setFormError('Choose an active product or service from the list.');
+      savingRef.current = false;
+      setSaving(false);
+      return;
+    }
     try {
       const response = await apiRequest<{ order: WalkInOrderItem }>(
         editing ? `/api/admin/walk-in-orders/${encodeURIComponent(editing.id)}` : '/api/admin/walk-in-orders',
@@ -221,11 +269,7 @@ export function WalkInOrdersPanel({
                       <td className="px-4 py-3"><span className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold ${paymentClass(order.paymentStatus)}`}>{order.paymentStatus}</span></td>
                       <td className="px-4 py-3"><span className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold ${completionClass(order.completionStatus)}`}>{order.completionStatus}</span></td>
                       <td className="whitespace-nowrap px-4 py-3 text-xs text-[#667982]">{dateLabel(order.orderDate)}</td>
-                      <td className="px-4 py-3 text-right"><div className="inline-flex items-center justify-end gap-1">
-                        <button type="button" onClick={() => setViewing(order)} aria-label={`View walk-in order ${order.referenceCode}`} className="rounded-lg p-2 text-[#087fa1] hover:bg-[#E4F8FC]"><Eye className="h-4 w-4" aria-hidden="true" /></button>
-                        <button type="button" onClick={() => openEdit(order)} aria-label={`Edit walk-in order ${order.referenceCode}`} className="rounded-lg p-2 text-[#536F79] hover:bg-[#F5FAFC]"><Pencil className="h-4 w-4" aria-hidden="true" /></button>
-                        <button type="button" onClick={() => setDeleting(order)} aria-label={`Delete walk-in order ${order.referenceCode}`} className="rounded-lg p-2 text-[#A63A27] hover:bg-[#FFF0EA]"><Trash2 className="h-4 w-4" aria-hidden="true" /></button>
-                      </div></td>
+                      <td className="relative px-4 py-3 text-right"><button type="button" onClick={() => setOpenActionId((current) => current === order.id ? null : order.id)} aria-label={`Actions for walk-in order ${order.referenceCode}`} aria-expanded={openActionId === order.id} className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-[#536F79] hover:bg-[#F5FAFC]"><MoreVertical className="h-5 w-5" aria-hidden="true" /></button>{openActionId === order.id && <><button type="button" aria-label="Close transaction actions" className="fixed inset-0 z-20 cursor-default" onClick={() => setOpenActionId(null)} /><div role="menu" className="absolute right-3 z-30 mt-1 w-44 rounded-xl border border-[#DCE8ED] bg-white p-1.5 text-left shadow-lg"><button type="button" role="menuitem" onClick={() => { setViewing(order); setOpenActionId(null); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-sm text-[#536F79] hover:bg-[#F5FAFC]"><Eye className="h-4 w-4" />View</button><button type="button" role="menuitem" onClick={() => { openEdit(order); setOpenActionId(null); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-sm text-[#536F79] hover:bg-[#F5FAFC]"><Pencil className="h-4 w-4" />Edit</button><button type="button" role="menuitem" onClick={() => { setDeleting(order); setOpenActionId(null); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-sm text-[#A63A27] hover:bg-[#FFF0EA]"><Trash2 className="h-4 w-4" />Delete</button></div></>}</td>
                     </tr>)}
               </tbody>
             </table>
@@ -248,9 +292,9 @@ export function WalkInOrdersPanel({
             {formError && <div role="alert" className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-sm text-[#B91C1C] sm:col-span-2">{formError}</div>}
             <label className="text-xs font-semibold text-[#536F79]">Customer Name<input required maxLength={100} value={draft.customerName} onChange={(event) => setDraft((value) => ({ ...value, customerName: event.target.value }))} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#151515]" autoComplete="name" /></label>
             <label className="text-xs font-semibold text-[#536F79]">Contact Number<input required maxLength={40} value={draft.contactNumber} onChange={(event) => setDraft((value) => ({ ...value, contactNumber: event.target.value }))} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#151515]" inputMode="tel" autoComplete="tel" /></label>
-            <label className="text-xs font-semibold text-[#536F79] sm:col-span-2">Product or Service<input required maxLength={160} value={draft.productService} onChange={(event) => setDraft((value) => ({ ...value, productService: event.target.value }))} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#151515]" placeholder="e.g. Mug customization" /></label>
-            <label className="text-xs font-semibold text-[#536F79]">Quantity<input required type="number" min="1" max="100000" step="1" value={draft.quantity} onChange={(event) => setDraft((value) => ({ ...value, quantity: event.target.value }))} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#151515]" /></label>
-            <label className="text-xs font-semibold text-[#536F79]">Total Amount (₱)<input required type="number" min="0" max="9999999999.99" step="0.01" value={draft.totalAmount} onChange={(event) => setDraft((value) => ({ ...value, totalAmount: event.target.value }))} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#151515]" placeholder="0.00" /></label>
+            <label className="text-xs font-semibold text-[#536F79] sm:col-span-2">Product or Service{services.length ? <><input required maxLength={160} list="walk-in-active-services" value={draft.productService} onChange={(event) => chooseService(event.target.value)} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#151515]" placeholder="Search active services…" /><datalist id="walk-in-active-services">{services.map((service) => <option key={service.id} value={service.serviceName}>{typeof service.basePricePhp === 'number' ? money(service.basePricePhp) : service.pricePhp}</option>)}</datalist></> : <input disabled value="Loading active services…" className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#667982]" />}</label>
+            <label className="text-xs font-semibold text-[#536F79]">Quantity<input required type="number" min="1" max="100000" step="1" value={draft.quantity} onChange={(event) => changeQuantity(event.target.value)} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#151515]" /></label>
+            <label className="text-xs font-semibold text-[#536F79]">Total Amount (₱)<input required type="number" min="0" max="9999999999.99" step="0.01" value={draft.totalAmount} onChange={(event) => { setManualTotal(true); setDraft((value) => ({ ...value, totalAmount: event.target.value })); }} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#151515]" placeholder="0.00" /></label>
             <label className="text-xs font-semibold text-[#536F79]">Payment Status<select value={draft.paymentStatus} onChange={(event) => setDraft((value) => ({ ...value, paymentStatus: event.target.value as WalkInPaymentStatus }))} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] bg-white px-3 text-sm text-[#151515]"><option>Paid</option><option>Unpaid</option><option>Partially Paid</option></select></label>
             <label className="text-xs font-semibold text-[#536F79]">Order Date<input required type="date" value={draft.orderDate} onChange={(event) => setDraft((value) => ({ ...value, orderDate: event.target.value }))} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#151515]" /></label>
             <label className="text-xs font-semibold text-[#536F79] sm:col-span-2">Order Completion Status<select value={draft.completionStatus} onChange={(event) => setDraft((value) => ({ ...value, completionStatus: event.target.value as WalkInCompletionStatus }))} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] bg-white px-3 text-sm text-[#151515]"><option>Pending</option><option>In Progress</option><option>Completed</option></select></label>

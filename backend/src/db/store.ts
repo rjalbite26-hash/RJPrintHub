@@ -11,6 +11,8 @@ import type {
   BackendStore,
   ClientOrderStatus,
   CustomerAccountRecord,
+  CustomerAccountStatus,
+  CustomerAccountRestriction,
   CustomerAddressInput,
   CustomerAddressRecord,
   CustomerAddressImportResult,
@@ -375,6 +377,8 @@ interface LocalSnapshot {
   sessions: AdminSessionRecord[];
   customerSessions: CustomerSessionRecord[];
   customerAccounts: CustomerAccountRecord[];
+  userManagementSeenAt?: Record<string, string>;
+  removedCustomerRestrictions?: Array<{ emailHash: string; googleSubHash: string | null; sessionTokenHashes: string[]; reason: string | null; createdAt: string }>;
   customerAddresses: CustomerAddressRecord[];
   customerEmailOtps: Record<string, CustomerEmailOtpRecord>;
   customers: CustomerRecord[];
@@ -399,6 +403,8 @@ const EMPTY_SNAPSHOT: LocalSnapshot = {
   sessions: [],
   customerSessions: [],
   customerAccounts: [],
+  userManagementSeenAt: {},
+  removedCustomerRestrictions: [],
   customerAddresses: [],
   customerEmailOtps: {},
   customers: [],
@@ -616,7 +622,73 @@ export class LocalFileStore implements BackendStore {
     return this.data.customerAccounts
       .filter((account) => !query || [account.fullName, account.email, account.phoneNumber ?? ''].some((value) => value.toLowerCase().includes(query)))
       .sort((first, second) => new Date(second.createdAt).getTime() - new Date(first.createdAt).getTime())
-      .map((account) => ({ ...account, emailVerified: account.emailVerified ?? Boolean(account.googleSub) }));
+      .map((account) => ({ ...account, emailVerified: account.emailVerified ?? Boolean(account.googleSub), accountStatus: account.accountStatus ?? 'active' }));
+  }
+
+  async countNewCustomerAccounts(since: string | null): Promise<number> {
+    const cutoff = since ? Date.parse(since) : 0;
+    return this.data.customerAccounts.filter((account) => Date.parse(account.createdAt) > cutoff).length;
+  }
+
+  async getUserManagementSeenAt(adminId: string): Promise<string | null> {
+    return this.data.userManagementSeenAt?.[adminId] ?? null;
+  }
+
+  async markUserManagementSeen(adminId: string, seenAt: string): Promise<void> {
+    this.data.userManagementSeenAt ??= {};
+    this.data.userManagementSeenAt[adminId] = seenAt;
+    this.persist();
+  }
+
+  async setCustomerAccountStatus(id: string, status: CustomerAccountStatus, reason: string | null): Promise<CustomerAccountRecord | null> {
+    const account = this.data.customerAccounts.find((candidate) => candidate.id === id);
+    if (!account) return null;
+    account.accountStatus = status;
+    account.statusReason = status === 'banned' ? reason : null;
+    account.statusUpdatedAt = new Date().toISOString();
+    if (status === 'banned') {
+      const now = account.statusUpdatedAt;
+      this.data.customerSessions = this.data.customerSessions.map((session) =>
+        session.customerAccountId === id && !session.revokedAt ? { ...session, revokedAt: now } : session,
+      );
+    }
+    this.persist();
+    return { ...account, emailVerified: account.emailVerified ?? Boolean(account.googleSub) };
+  }
+
+  async removeCustomerAccount(id: string): Promise<CustomerAccountRecord | null> {
+    const index = this.data.customerAccounts.findIndex((candidate) => candidate.id === id);
+    if (index < 0) return null;
+    const account = this.data.customerAccounts[index]!;
+    const hash = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
+    this.data.removedCustomerRestrictions ??= [];
+    this.data.removedCustomerRestrictions.push({
+      emailHash: hash(account.email.trim().toLowerCase()),
+      googleSubHash: account.googleSub ? hash(account.googleSub) : null,
+      sessionTokenHashes: this.data.customerSessions.filter((session) => session.customerAccountId === id).map((session) => session.tokenHash),
+      reason: 'removed',
+      createdAt: new Date().toISOString(),
+    });
+    this.data.customerAccounts.splice(index, 1);
+    this.data.serviceReviews = (this.data.serviceReviews ?? []).map((review) => review.customerAccountId === id
+      ? { ...review, customerAccountId: null }
+      : review);
+    this.data.customerSessions = this.data.customerSessions.filter((session) => session.customerAccountId !== id);
+    this.data.customerAddresses = this.data.customerAddresses.filter((address) => address.customerAccountId !== id);
+    this.data.customerEmailOtps = Object.fromEntries(Object.entries(this.data.customerEmailOtps).filter(([email]) => email !== account.email));
+    this.persist();
+    return { ...account, emailVerified: account.emailVerified ?? Boolean(account.googleSub) };
+  }
+
+  async findRemovedCustomerRestriction(input: { email?: string; googleSub?: string; sessionTokenHash?: string }): Promise<CustomerAccountRestriction | null> {
+    const hash = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
+    const emailHash = input.email ? hash(input.email.trim().toLowerCase()) : null;
+    const googleSubHash = input.googleSub ? hash(input.googleSub) : null;
+    return (this.data.removedCustomerRestrictions ?? []).some((restriction) =>
+      (emailHash && restriction.emailHash === emailHash) ||
+      (googleSubHash && restriction.googleSubHash === googleSubHash) ||
+      (input.sessionTokenHash && restriction.sessionTokenHashes.includes(input.sessionTokenHash)),
+    ) ? { status: 'removed', reason: 'removed' } : null;
   }
 
   async linkCustomerAccountToCustomer(email: string, customerId: string): Promise<void> {
@@ -739,6 +811,11 @@ export class LocalFileStore implements BackendStore {
   async findCustomerAccountByEmail(email: string): Promise<CustomerAccountRecord | null> {
     const normalized = stripLegacyDotEmail(email.trim().toLowerCase());
     const account = this.data.customerAccounts.find((candidate) => candidate.email.toLowerCase() === normalized);
+    return account ? { ...account, emailVerified: account.emailVerified ?? Boolean(account.googleSub) } : null;
+  }
+
+  async findCustomerAccountByGoogleSub(googleSub: string): Promise<CustomerAccountRecord | null> {
+    const account = this.data.customerAccounts.find((candidate) => candidate.googleSub === googleSub);
     return account ? { ...account, emailVerified: account.emailVerified ?? Boolean(account.googleSub) } : null;
   }
 
@@ -1901,6 +1978,44 @@ export class LocalFileStore implements BackendStore {
       .sort((first, second) => second.orderDate.localeCompare(first.orderDate) || second.createdAt.localeCompare(first.createdAt));
   }
 
+  async deleteOrderTransaction(id: string): Promise<OrderTransactionRecord | null> {
+    const order = (await this.listOrderTransactions()).find((candidate) => candidate.id === id);
+    if (!order) return null;
+    if (order.source === 'online') {
+      const deleted = await this.deleteInquiry(id.slice('online:'.length));
+      return deleted ? order : null;
+    }
+    if (order.source === 'walk-in') {
+      const deleted = await this.deleteWalkInOrder(id.slice('walk-in:'.length));
+      return deleted ? order : null;
+    }
+    if (order.source === 'historical') {
+      const historicalId = id.slice('historical:'.length);
+      const previous = this.data.historicalOrders ?? [];
+      this.data.historicalOrders = previous.filter((candidate) => candidate.id !== historicalId);
+      if (this.data.historicalOrders.length === previous.length) return null;
+      this.persist();
+      return order;
+    }
+    const clientId = id.slice('legacy:'.length);
+    const previous = this.data.customers.length;
+    this.data.customers = this.data.customers.filter((candidate) => candidate.id !== clientId);
+    if (this.data.customers.length === previous) return null;
+    this.persist();
+    return order;
+  }
+
+  async deleteOrderTransactions(ids: string[]): Promise<OrderTransactionRecord[]> {
+    const requested = new Set(ids);
+    const records = (await this.listOrderTransactions()).filter((order) => requested.has(order.id));
+    const deleted: OrderTransactionRecord[] = [];
+    for (const order of records) {
+      const result = await this.deleteOrderTransaction(order.id);
+      if (result) deleted.push(result);
+    }
+    return deleted;
+  }
+
   async listWalkInOrders(input: { search?: string; page?: number; pageSize?: number } = {}) {
     const q = input.search?.trim().toLowerCase() ?? '';
     const matches = this.data.walkInOrders
@@ -2424,7 +2539,7 @@ function mapServiceReviewRow(row: Record<string, unknown>): ServiceReviewRecord 
   return {
     id: String(row.id),
     inquiryId: String(row.inquiry_id),
-    customerAccountId: String(row.customer_account_id),
+    customerAccountId: typeof row.customer_account_id === 'string' ? row.customer_account_id : null,
     serviceId: String(row.service_id),
     authorName: String(row.author_name ?? 'Verified customer'),
     ...(typeof row.author_avatar_url === 'string' && row.author_avatar_url ? { authorAvatarUrl: row.author_avatar_url } : {}),
@@ -2461,6 +2576,29 @@ function mapCustomerSessionRow(row: Record<string, unknown>): CustomerSessionRec
     expiresAt: String(row.expires_at),
     revokedAt: (row.revoked_at as string | null) ?? null,
     createdAt: String(row.created_at),
+  };
+}
+
+function mapCustomerAccountRow(row: Record<string, unknown>): CustomerAccountRecord {
+  return {
+    id: String(row.id),
+    customerId: (row.customer_id as string | null) ?? null,
+    googleSub: (row.google_sub as string | null) ?? null,
+    emailVerified: Boolean(row.email_verified) || Boolean(row.google_sub),
+    email: String(row.email ?? ''),
+    fullName: String(row.full_name ?? ''),
+    middleName: (row.middle_name as string | null) ?? undefined,
+    phoneNumber: (row.phone_number as string | null) ?? undefined,
+    preferredLanguage: (row.preferred_language as 'en' | 'tl' | null) ?? null,
+    onboardingCompletedAt: (row.onboarding_completed_at as string | null) ?? null,
+    passwordHash: (row.password_hash as string | null) ?? undefined,
+    termsAcceptedAt: (row.terms_accepted_at as string | null) ?? undefined,
+    avatarUrl: (row.avatar_url as string | null) ?? undefined,
+    lastLoginAt: String(row.last_login_at ?? row.created_at),
+    createdAt: String(row.created_at),
+    accountStatus: row.account_status === 'banned' ? 'banned' : 'active',
+    statusReason: (row.status_reason as string | null) ?? null,
+    statusUpdatedAt: (row.status_updated_at as string | null) ?? null,
   };
 }
 
@@ -2732,7 +2870,7 @@ export class SupabaseStore implements BackendStore {
   async listCustomerAccounts(search = ''): Promise<CustomerAccountRecord[]> {
     const { data, error } = await this.db
       .from('customer_accounts')
-      .select('id,customer_id,google_sub,email_verified,email,full_name,middle_name,phone_number,preferred_language,onboarding_completed_at,terms_accepted_at,avatar_url,last_login_at,created_at')
+      .select('id,customer_id,google_sub,email_verified,email,full_name,middle_name,phone_number,preferred_language,onboarding_completed_at,terms_accepted_at,avatar_url,last_login_at,created_at,account_status,status_reason,status_updated_at')
       .order('created_at', { ascending: false });
     if (error) throw new Error(error.message || 'Unable to load registered customer accounts.');
     const query = search.trim().toLowerCase();
@@ -2752,8 +2890,74 @@ export class SupabaseStore implements BackendStore {
         avatarUrl: (row.avatar_url as string | null) ?? undefined,
         lastLoginAt: String(row.last_login_at ?? row.created_at),
         createdAt: String(row.created_at),
+        accountStatus: row.account_status === 'banned' ? 'banned' : 'active',
+        statusReason: (row.status_reason as string | null) ?? null,
+        statusUpdatedAt: (row.status_updated_at as string | null) ?? null,
       }))
       .filter((account) => !query || [account.fullName, account.email, account.phoneNumber ?? ''].some((value) => value.toLowerCase().includes(query)));
+  }
+
+  async countNewCustomerAccounts(since: string | null): Promise<number> {
+    let query = this.db.from('customer_accounts').select('id', { count: 'exact', head: true });
+    if (since) query = query.gt('created_at', since);
+    const { count, error } = await query;
+    if (error) throw new Error(error.message || 'Unable to load new account count.');
+    return count ?? 0;
+  }
+
+  async getUserManagementSeenAt(adminId: string): Promise<string | null> {
+    const { data, error } = await this.db.from('admin_profiles').select('user_management_seen_at').eq('id', adminId).maybeSingle();
+    if (error) throw new Error(error.message || 'Unable to read user management notification state.');
+    return (data?.user_management_seen_at as string | null) ?? null;
+  }
+
+  async markUserManagementSeen(adminId: string, seenAt: string): Promise<void> {
+    const { error } = await this.db.from('admin_profiles').update({ user_management_seen_at: seenAt }).eq('id', adminId);
+    if (error) throw new Error(error.message || 'Unable to save user management notification state.');
+  }
+
+  async setCustomerAccountStatus(id: string, status: CustomerAccountStatus, reason: string | null): Promise<CustomerAccountRecord | null> {
+    const { data, error } = await this.db.from('customer_accounts').update({
+      account_status: status,
+      status_reason: status === 'banned' ? reason : null,
+      status_updated_at: new Date().toISOString(),
+    }).eq('id', id).select('*').maybeSingle();
+    if (error) throw new Error(error.message || 'Unable to update customer account status.');
+    if (!data) return null;
+    if (status === 'banned') await this.revokeCustomerSessionsForAccount(id);
+    return mapCustomerAccountRow(data);
+  }
+
+  async removeCustomerAccount(id: string): Promise<CustomerAccountRecord | null> {
+    const existing = await this.findCustomerAccountById(id);
+    if (!existing) return null;
+    const { data: sessions, error: sessionError } = await this.db.from('customer_sessions').select('token_hash').eq('customer_account_id', id);
+    if (sessionError) throw new Error(sessionError.message || 'Unable to verify active customer sessions before account removal.');
+    const emailHash = crypto.createHash('sha256').update(existing.email.trim().toLowerCase()).digest('hex');
+    const googleSubHash = existing.googleSub ? crypto.createHash('sha256').update(existing.googleSub).digest('hex') : null;
+    const lookupHashes = [
+      `email:${emailHash}`,
+      ...(googleSubHash ? [`google:${googleSubHash}`] : []),
+      ...(sessions ?? []).map((session) => `session:${String(session.token_hash)}`),
+    ];
+    const { data, error } = await this.db.rpc('admin_remove_customer_account', {
+      p_account_id: id,
+      p_lookup_hashes: lookupHashes,
+    });
+    if (error) throw new Error(error.message || 'Unable to safely remove this customer account.');
+    return data ? existing : null;
+  }
+
+  async findRemovedCustomerRestriction(input: { email?: string; googleSub?: string; sessionTokenHash?: string }): Promise<CustomerAccountRestriction | null> {
+    const lookupHashes = [
+      ...(input.email ? [`email:${crypto.createHash('sha256').update(input.email.trim().toLowerCase()).digest('hex')}`] : []),
+      ...(input.googleSub ? [`google:${crypto.createHash('sha256').update(input.googleSub).digest('hex')}`] : []),
+      ...(input.sessionTokenHash ? [`session:${input.sessionTokenHash}`] : []),
+    ];
+    if (!lookupHashes.length) return null;
+    const { data, error } = await this.db.from('customer_account_restrictions').select('reason').in('lookup_hash', lookupHashes).limit(1).maybeSingle();
+    if (error) throw new Error(error.message || 'Unable to check account access status.');
+    return data ? { status: 'removed', reason: 'removed' } : null;
   }
 
   async linkCustomerAccountToCustomer(email: string, customerId: string): Promise<void> {
@@ -2910,46 +3114,20 @@ export class SupabaseStore implements BackendStore {
   async findCustomerAccountById(id: string): Promise<CustomerAccountRecord | null> {
     const { data, error } = await this.db.from('customer_accounts').select('*').eq('id', id).maybeSingle();
     if (error || !data) return null;
-    return {
-      id: String(data.id),
-      customerId: (data.customer_id as string | null) ?? null,
-      googleSub: (data.google_sub as string | null) ?? null,
-      emailVerified: Boolean(data.email_verified) || Boolean(data.google_sub),
-      email: String(data.email),
-      fullName: String(data.full_name),
-      middleName: (data.middle_name as string | undefined) ?? undefined,
-      phoneNumber: (data.phone_number as string | undefined) ?? undefined,
-      preferredLanguage: (data.preferred_language as 'en' | 'tl' | null) ?? null,
-      onboardingCompletedAt: (data.onboarding_completed_at as string | null) ?? null,
-      passwordHash: (data.password_hash as string | undefined) ?? undefined,
-      termsAcceptedAt: (data.terms_accepted_at as string | undefined) ?? undefined,
-      avatarUrl: (data.avatar_url as string | undefined) ?? undefined,
-      lastLoginAt: String(data.last_login_at ?? data.created_at),
-      createdAt: String(data.created_at),
-    };
+    return mapCustomerAccountRow(data);
   }
 
   async findCustomerAccountByEmail(email: string): Promise<CustomerAccountRecord | null> {
     const normalized = stripLegacyDotEmail(email.trim().toLowerCase());
     const { data, error } = await this.db.from('customer_accounts').select('*').eq('email', normalized).maybeSingle();
     if (error || !data) return null;
-    return {
-      id: String(data.id),
-      customerId: (data.customer_id as string | null) ?? null,
-      googleSub: (data.google_sub as string | null) ?? null,
-      emailVerified: Boolean(data.email_verified) || Boolean(data.google_sub),
-      email: String(data.email),
-      fullName: String(data.full_name),
-      middleName: (data.middle_name as string | undefined) ?? undefined,
-      phoneNumber: (data.phone_number as string | undefined) ?? undefined,
-      preferredLanguage: (data.preferred_language as 'en' | 'tl' | null) ?? null,
-      onboardingCompletedAt: (data.onboarding_completed_at as string | null) ?? null,
-      passwordHash: (data.password_hash as string | undefined) ?? undefined,
-      termsAcceptedAt: (data.terms_accepted_at as string | undefined) ?? undefined,
-      avatarUrl: (data.avatar_url as string | undefined) ?? undefined,
-      lastLoginAt: String(data.last_login_at ?? data.created_at),
-      createdAt: String(data.created_at),
-    };
+    return mapCustomerAccountRow(data);
+  }
+
+  async findCustomerAccountByGoogleSub(googleSub: string): Promise<CustomerAccountRecord | null> {
+    const { data, error } = await this.db.from('customer_accounts').select('*').eq('google_sub', googleSub).maybeSingle();
+    if (error || !data) return null;
+    return mapCustomerAccountRow(data);
   }
 
   async updateCustomerEmailVerified(email: string): Promise<void> {
@@ -4457,6 +4635,49 @@ export class SupabaseStore implements BackendStore {
     return rows.map((row) => mapOrderTransactionRow(row));
   }
 
+  async deleteOrderTransaction(id: string): Promise<OrderTransactionRecord | null> {
+    const order = (await this.listOrderTransactions()).find((candidate) => candidate.id === id);
+    if (!order) return null;
+    if (order.source === 'online') {
+      return await this.deleteInquiry(id.slice('online:'.length)) ? order : null;
+    }
+    if (order.source === 'walk-in') {
+      return await this.deleteWalkInOrder(id.slice('walk-in:'.length)) ? order : null;
+    }
+    if (order.source === 'historical') {
+      const sourceLogId = id.slice('historical:'.length);
+      const { data, error } = await this.db.from('historical_order_records').delete().eq('source_log_id', sourceLogId).select('source_log_id').maybeSingle();
+      if (error) throw new Error(error.message || 'Unable to delete historical order record.');
+      return data ? order : null;
+    }
+    const customerId = id.slice('legacy:'.length);
+    const { data, error } = await this.db.from('customers').delete().eq('id', customerId).select('id').maybeSingle();
+    if (error) throw new Error(error.message || 'Unable to delete the legacy customer order.');
+    return data ? order : null;
+  }
+
+  async deleteOrderTransactions(ids: string[]): Promise<OrderTransactionRecord[]> {
+    const requested = new Set(ids);
+    const records = (await this.listOrderTransactions()).filter((order) => requested.has(order.id));
+    const deleted: OrderTransactionRecord[] = [];
+    for (const order of records) {
+      if (order.source === 'online') {
+        if (await this.deleteInquiry(order.id.slice('online:'.length))) deleted.push(order);
+      } else if (order.source === 'walk-in') {
+        if (await this.deleteWalkInOrder(order.id.slice('walk-in:'.length))) deleted.push(order);
+      } else if (order.source === 'historical') {
+        const { data, error } = await this.db.from('historical_order_records').delete().eq('source_log_id', order.id.slice('historical:'.length)).select('source_log_id').maybeSingle();
+        if (error) throw new Error(error.message || 'Unable to delete historical order record.');
+        if (data) deleted.push(order);
+      } else {
+        const { data, error } = await this.db.from('customers').delete().eq('id', order.id.slice('legacy:'.length)).select('id').maybeSingle();
+        if (error) throw new Error(error.message || 'Unable to delete the legacy customer order.');
+        if (data) deleted.push(order);
+      }
+    }
+    return deleted;
+  }
+
   async listWalkInOrders(input: { search?: string; page?: number; pageSize?: number } = {}) {
     const page = Math.max(1, input.page ?? 1);
     const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 15));
@@ -5023,7 +5244,7 @@ export class SupabaseStore implements BackendStore {
   }
 
   private async attachServiceReviewAuthors(reviews: ServiceReviewRecord[]): Promise<ServiceReviewRecord[]> {
-    const accountIds = [...new Set(reviews.map((review) => review.customerAccountId).filter(Boolean))];
+    const accountIds = [...new Set(reviews.map((review) => review.customerAccountId).filter((id): id is string => Boolean(id)))];
     if (!accountIds.length) return reviews;
     const { data, error } = await this.db.from('customer_accounts')
       .select('id,full_name,avatar_url')
@@ -5031,7 +5252,7 @@ export class SupabaseStore implements BackendStore {
     if (error) throw new Error(error.message || 'Unable to load review author profiles.');
     const profiles = new Map((data ?? []).map((row) => [String(row.id), row as Record<string, unknown>]));
     return reviews.map((review) => {
-      const profile = profiles.get(review.customerAccountId);
+      const profile = review.customerAccountId ? profiles.get(review.customerAccountId) : undefined;
       return profile ? {
         ...review,
         authorName: String(profile.full_name ?? review.authorName),

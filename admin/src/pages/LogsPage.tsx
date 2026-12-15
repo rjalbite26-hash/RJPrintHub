@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Download, Search } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Download, MoreVertical, Search, Trash2, X } from 'lucide-react';
+import { AdminModal } from '../components/AdminModal';
 import { apiRequest, getCachedApiResponse } from '../lib/api';
 import { startVisiblePolling } from '../lib/visiblePolling';
 import type { OrderTransactionItem } from '../types';
@@ -59,6 +60,11 @@ export function LogsPage() {
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(() => !getCachedApiResponse(requestPath));
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [openActionId, setOpenActionId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<LogRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const deletingRef = useRef(false);
 
   const loadLogs = useCallback(async () => {
     setLoading(true);
@@ -108,6 +114,24 @@ export function LogsPage() {
     [filteredLogs, safePage],
   );
 
+  async function confirmDelete() {
+    if (!deleteTarget || deletingRef.current) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    setError(null);
+    try {
+      await apiRequest(`/api/admin/order-transactions/${encodeURIComponent(deleteTarget.id)}`, { method: 'DELETE' });
+      setTransactions((current) => current.filter((item) => item.id !== deleteTarget.id));
+      setNotice(`Deleted ${deleteTarget.referenceCode}. Dashboard and customer summaries will refresh from the updated order records.`);
+      setDeleteTarget(null);
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : 'Unable to delete this transaction.');
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
+    }
+  }
+
   const exportCsv = () => {
     const csvCell = (value: string | number) => `"${String(value ?? '').replace(/"/g, '""')}"`;
     const header = ['Name', 'Order Item', 'Quantity', 'Total Price', 'Order Date', 'Status', 'Source', 'Reference'];
@@ -146,6 +170,8 @@ export function LogsPage() {
           Export CSV
         </button>
       </div>
+
+      {notice && <div role="status" className="flex items-start justify-between gap-3 rounded-xl border border-[#B9E5C8] bg-[#F0FBF4] px-4 py-3 text-sm text-[#176B38]"><span>{notice}</span><button type="button" onClick={() => setNotice(null)} aria-label="Dismiss notification" className="shrink-0 rounded p-1 hover:bg-white/70"><X className="h-4 w-4" /></button></div>}
 
       {error && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm text-[#B91C1C]">
@@ -192,7 +218,7 @@ export function LogsPage() {
       </div>
 
       <div className="w-full overflow-x-auto rounded-2xl border border-[#DCE8ED] bg-white">
-        <table className="w-full min-w-[700px] text-left text-sm">
+        <table className="w-full min-w-[820px] text-left text-sm">
           <thead className="border-b border-[#DCE8ED] bg-[#F5FAFC] text-xs font-semibold text-[#667982]">
             <tr>
               <th className="px-4 py-3.5">Name</th>
@@ -201,13 +227,14 @@ export function LogsPage() {
               <th className="px-4 py-3.5">Total price</th>
               <th className="px-4 py-3.5">Order date</th>
               <th className="px-4 py-3.5">Status</th>
+              <th className="px-4 py-3.5 text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#F0F4F6]">
             {loading && allLogs.length === 0 ? (
-              <tr><td colSpan={6} className="px-5 py-14 text-center text-sm text-[#667982]">Loading logs...</td></tr>
+              <tr><td colSpan={7} className="px-5 py-14 text-center text-sm text-[#667982]">Loading logs...</td></tr>
             ) : pagedLogs.length === 0 ? (
-              <tr><td colSpan={6} className="px-5 py-14 text-center text-sm text-[#667982]">No logs found.</td></tr>
+              <tr><td colSpan={7} className="px-5 py-14 text-center text-sm text-[#667982]">No logs found.</td></tr>
             ) : (
               pagedLogs.map((row) => (
                 <tr key={row.id} className="hover:bg-[#F8FBFC]">
@@ -223,6 +250,10 @@ export function LogsPage() {
                     <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${statusClass(row.status)}`}>
                       {formatStatus(row.status)}
                     </span>
+                  </td>
+                  <td className="relative px-4 py-3.5 text-right">
+                    <button type="button" aria-label={`Actions for order ${row.referenceCode}`} aria-haspopup="menu" aria-expanded={openActionId === row.id} onClick={() => setOpenActionId((current) => current === row.id ? null : row.id)} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-[#536F79] hover:bg-[#F5FAFC]"><MoreVertical className="h-5 w-5" aria-hidden="true" /></button>
+                    {openActionId === row.id && <><button type="button" aria-label="Close transaction actions" className="fixed inset-0 z-20 cursor-default" onClick={() => setOpenActionId(null)} /><div role="menu" className="absolute right-3 z-30 mt-1 w-48 rounded-xl border border-[#DCE8ED] bg-white p-1.5 text-left shadow-lg"><button type="button" role="menuitem" onClick={() => { setOpenActionId(null); setDeleteTarget(row); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-sm text-[#A63A27] hover:bg-[#FFF0EA]"><Trash2 className="h-4 w-4" aria-hidden="true" />Delete Record</button></div></>}
                   </td>
                 </tr>
               ))
@@ -240,6 +271,14 @@ export function LogsPage() {
           </div>
         )}
       </div>
+
+      {deleteTarget && <AdminModal role="alertdialog" ariaLabelledBy="delete-log-transaction-title" ariaDescribedBy="delete-log-transaction-description" onBackdropClick={() => { if (!deleting) setDeleteTarget(null); }} className="p-2 sm:p-4">
+        <section className="w-full max-w-lg rounded-2xl border border-[#DCE8ED] bg-white p-5 shadow-xl sm:p-6">
+          <div className="flex items-start justify-between gap-4"><div><h2 id="delete-log-transaction-title" className="text-lg font-bold text-[#151515]">Delete Order Record?</h2><p id="delete-log-transaction-description" className="mt-2 text-sm leading-6 text-[#536F79]">Are you sure you want to delete this order record? This action cannot be undone. <strong>{deleteTarget.referenceCode}</strong> · {formatSource(deleteTarget.source)} · {deleteTarget.customerName}. Dashboard statistics and customer records will be recalculated from remaining transactions.</p></div><button type="button" disabled={deleting} onClick={() => setDeleteTarget(null)} aria-label="Close confirmation" className="rounded-lg p-2 text-[#667982] hover:bg-[#F5FAFC] disabled:opacity-50"><X className="h-5 w-5" /></button></div>
+          {error && <p role="alert" className="mt-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-sm text-[#B91C1C]">{error}</p>}
+          <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end"><button type="button" disabled={deleting} onClick={() => setDeleteTarget(null)} className="min-h-11 rounded-xl border border-[#DCE8ED] px-4 text-sm font-semibold text-[#536F79] hover:bg-[#F5FAFC] disabled:opacity-50">Cancel</button><button type="button" disabled={deleting} onClick={() => void confirmDelete()} className="min-h-11 rounded-xl bg-[#B42318] px-4 text-sm font-semibold text-white hover:bg-[#912018] disabled:opacity-60">{deleting ? 'Deleting…' : 'Delete Record'}</button></div>
+        </section>
+      </AdminModal>}
     </div>
   );
 }

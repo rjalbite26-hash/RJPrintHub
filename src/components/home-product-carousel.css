@@ -1000,6 +1000,7 @@
 
 .bamboo-hairbrush-product-card__details {
   padding: 16px 18px 13px;
+  overscroll-behavior: contain;
 }
 
 .bamboo-hairbrush-product-card__actions {
@@ -1049,8 +1050,11 @@
 
 .bamboo-hairbrush-engraving-controls__panel {
   display: grid;
+  max-height: min(42vh, 300px);
   gap: 8px;
   margin-top: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid rgb(110 96 65 / 20%);
   border-radius: 10px;
   background: rgb(255 255 255 / 86%);

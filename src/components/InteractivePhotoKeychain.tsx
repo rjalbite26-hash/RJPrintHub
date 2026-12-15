@@ -190,11 +190,7 @@ function drawEmptyInsert(
     context.beginPath();
     context.roundRect(7, 7, width - 14, height - 14, Math.min(width, height) * cornerRadiusRatio);
     context.clip();
-    const matte = context.createLinearGradient(0, 0, width * 0.35, height);
-    matte.addColorStop(0, '#17191b');
-    matte.addColorStop(0.52, '#111314');
-    matte.addColorStop(1, '#191b1d');
-    context.fillStyle = matte;
+    context.fillStyle = '#111314';
     context.fillRect(0, 0, width, height);
     context.restore();
   } else {
@@ -788,12 +784,9 @@ function createFlexibleMagneticSheet() {
   group.add(body);
 
   const printAspectRatio = FLEXIBLE_SHEET_WIDTH / FLEXIBLE_SHEET_HEIGHT;
-  const frontTexture = createEmptyInsertTexture(printAspectRatio, 'matte-black', FLEXIBLE_SHEET_CORNER_RATIO);
   const frontMaterial = new THREE.MeshBasicMaterial({
-    color: '#ffffff',
-    map: frontTexture,
+    color: '#111314',
     transparent: false,
-    alphaTest: 0.05,
     side: THREE.DoubleSide,
     depthWrite: true,
   });

@@ -1,6 +1,6 @@
 export type AdminRole = 'owner' | 'admin' | 'staff';
 export type InquiryStatus = 'Pending' | 'Answered' | 'Completed' | 'Cancelled';
-export type ClientOrderStatus = 'Pending' | 'Done' | 'Cancelled';
+export type ClientOrderStatus = 'Pending' | 'In Progress' | 'Done' | 'Completed' | 'Cancelled' | 'Rejected';
 export type AuthStage = 'password_ok' | 'pin_ok' | 'mfa_verified';
 
 export interface AdminUser {
@@ -68,6 +68,7 @@ export interface ClientItem {
   contactInfo: string;
   notes: string;
   orderItem?: string;
+  serviceId?: string;
   quantity?: number;
   totalPrice?: number;
   reservationFee?: number | null;
@@ -135,7 +136,7 @@ export interface OrderTransactionItem {
   totalAmount: number | null;
   paymentStatus: WalkInPaymentStatus | null;
   paidAmount: number | null;
-  status: 'Pending' | 'In Progress' | 'Completed' | 'Cancelled';
+  status: 'Pending' | 'In Progress' | 'Completed' | 'Done' | 'Cancelled' | 'Rejected';
   orderDate: string;
   statusUpdatedAt: string;
   completedAt: string | null;

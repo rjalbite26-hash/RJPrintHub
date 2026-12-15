@@ -20,19 +20,16 @@ function formatRecordAmount(value?: number | null): string {
 }
 
 function customerOrderSpend(order: OrderTransactionItem): number {
-  if (typeof order.paidAmount === 'number' && Number.isFinite(order.paidAmount)) {
-    return Math.max(0, order.paidAmount);
-  }
+  if (order.status !== 'Completed' && order.status !== 'Done') return 0;
+  // Order totals already include quantity. Total Spent follows completed order
+  // values, independently of payment rows and dashboard revenue accounting.
+  return typeof order.totalAmount === 'number' && Number.isFinite(order.totalAmount)
+    ? Math.max(0, order.totalAmount)
+    : 0;
+}
 
-  const isCompletedLegacyImport = order.status === 'Completed'
-    && order.paymentStatus === null
-    && (order.source === 'legacy' || order.source === 'historical' || Boolean(order.sourceHistoricalLogId))
-    && typeof order.totalAmount === 'number'
-    && Number.isFinite(order.totalAmount);
-
-  // Older imported logs have no payment rows. Their completed saved totals
-  // are treated as paid under the existing legacy revenue rule.
-  return isCompletedLegacyImport ? Math.max(0, order.totalAmount!) : 0;
+function isCompletedOrder(order: OrderTransactionItem): boolean {
+  return order.status === 'Completed' || order.status === 'Done';
 }
 
 function getInitials(fullName: string): string {
@@ -52,18 +49,60 @@ type CustomerExportFormat = 'excel' | 'pdf';
 type CustomerSourceFilter = 'all' | 'online' | 'walk-in';
 
 function formatSourceLabel(source: OrderTransactionItem['source']): string {
-  if (source === 'walk-in') return 'Walk-in';
-  if (source === 'historical') return 'Historical';
-  if (source === 'legacy') return 'Legacy';
-  return 'Online';
+  return source === 'walk-in' || source === 'historical' ? 'Walk-in' : 'Online';
 }
 
 function customerSourceLabel(client: ClientItem): string {
   const sourceTypes = client.sourceTypes?.length
     ? [...new Set(client.sourceTypes)]
     : client.sourceType ? [client.sourceType] : [];
-  if (sourceTypes.length === 0) return 'Customer';
-  return sourceTypes.map((source) => source === 'walk-in' ? 'Walk-in' : source === 'historical' ? 'Historical' : source === 'legacy' ? 'Legacy' : 'Online').join(' + ');
+  const hasWalkIn = sourceTypes.some((source) => source === 'walk-in' || source === 'historical');
+  const hasOnline = sourceTypes.some((source) => source === 'online' || source === 'legacy');
+  if (hasOnline && hasWalkIn) return 'Online + Walk-in';
+  if (hasWalkIn) return 'Walk-in';
+  return hasOnline ? 'Online' : 'Customer';
+}
+
+function getRecordServiceName(client: ClientItem): string {
+  const serviceId = client.serviceId?.trim();
+  if (serviceId && SERVICE_NAMES[serviceId]) return SERVICE_NAMES[serviceId];
+  const item = client.orderItem?.trim();
+  if (!item) return '—';
+  if (SERVICE_NAMES[item]) return SERVICE_NAMES[item];
+  return item.replace(/[-_]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function getRecordStatusLabel(status?: ClientItem['orderStatus']): string {
+  if (status === 'Done' || status === 'Completed') return 'Completed';
+  if (status === 'Cancelled') return 'Canceled';
+  if (status === 'In Progress') return 'In Progress';
+  return status || '—';
+}
+
+function toEditableWalkInOrder(order: OrderTransactionItem): WalkInOrderItem {
+  const converted = /^walk-in:historical:([^:]+):([0-9a-f-]+)$/i.exec(order.id);
+  const date = new Date(order.orderDate);
+  return {
+    id: converted?.[2] ?? order.id.replace(/^walk-in:/, ''),
+    sourceHistoricalLogId: converted?.[1] ?? order.sourceHistoricalLogId ?? null,
+    referenceCode: order.referenceCode,
+    customerName: order.customerName,
+    contactNumber: order.contactInfo,
+    productService: order.orderItem,
+    quantity: order.quantity,
+    totalAmount: order.totalAmount ?? 0,
+    paymentStatus: order.paymentStatus,
+    orderDate: Number.isNaN(date.getTime()) ? order.orderDate.slice(0, 10) : date.toISOString().slice(0, 10),
+    completionStatus: order.status === 'Completed' || order.status === 'Done'
+      ? 'Completed'
+      : order.status === 'In Progress'
+        ? 'In Progress'
+        : order.status === 'Cancelled' ? 'Cancelled' : 'Pending',
+    statusUpdatedAt: order.statusUpdatedAt,
+    completedAt: order.completedAt,
+    createdAt: order.createdAt,
+    updatedAt: order.statusUpdatedAt || order.createdAt,
+  };
 }
 
 function localDateKey(value: string | Date): string {
@@ -260,13 +299,16 @@ export function ClientsPage() {
       completedAt: inquiry.completedAt ?? null,
       createdAt: inquiry.submittedAt,
     }));
-  const completedHistory = customerOrders.filter((order) => order.status === 'Completed');
+  const completedHistory = customerOrders.filter(isCompletedOrder);
   const hasLegacyCompletedOrder = !selectedDetail?.orders && completedHistory.length === 0 && selectedDetail?.client.orderStatus === 'Done';
   const historyCount = customerOrders.length + (hasLegacyCompletedOrder ? 1 : 0);
   const mostRecentOrder = [...customerOrders].sort((first, second) =>
     new Date(second.orderDate).getTime() - new Date(first.orderDate).getTime(),
   )[0];
-  const totalSpent = customerOrders.reduce((sum, order) => sum + customerOrderSpend(order), 0);
+  const totalSpent = customerOrders.reduce((sum, order) => sum + customerOrderSpend(order), 0)
+    + (hasLegacyCompletedOrder && typeof selectedDetail?.client.totalPrice === 'number'
+      ? Math.max(0, selectedDetail.client.totalPrice)
+      : 0);
   const detailProfile = selectedDetail?.profile;
   const detailStatus = detailLoading && !detailProfile
     ? 'Loading'
@@ -359,8 +401,8 @@ export function ClientsPage() {
 
   function renderCustomerOrder(order: OrderTransactionItem) {
     const serviceName = order.serviceId ? SERVICE_NAMES[order.serviceId] || order.serviceId : order.orderItem;
-    const statusText = order.status === 'Cancelled' ? 'Canceled' : order.status;
-    const statusClass = order.status === 'Completed'
+    const statusText = getRecordStatusLabel(order.status);
+    const statusClass = order.status === 'Completed' || order.status === 'Done'
       ? 'border-[#C8DDCB] bg-[#E6F0E5] text-[#356348]'
       : order.status === 'Cancelled'
         ? 'border-[#F2C5B9] bg-[#FFF0EA] text-[#A63A27]'
@@ -381,7 +423,7 @@ export function ClientsPage() {
             <div className="relative">
               <button type="button" aria-label={`Order actions for ${order.referenceCode}`} aria-haspopup="menu" aria-expanded={recordMenuId === order.id} onClick={(event) => { event.stopPropagation(); setRecordMenuId((current) => current === order.id ? null : order.id); }} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-[#536F79] hover:bg-[#F5FAFC]"><MoreVertical className="h-5 w-5" aria-hidden="true" /></button>
               {recordMenuId === order.id && <><button type="button" aria-label="Close order actions" className="fixed inset-0 z-20 cursor-default" onClick={() => setRecordMenuId(null)} /><div role="menu" className="absolute right-0 z-30 mt-1 w-48 rounded-xl border border-[#DCE8ED] bg-white p-1.5 shadow-lg">
-                {order.source === 'walk-in' && <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); const now = order.createdAt || new Date().toISOString(); const converted = /^walk-in:historical:([^:]+):([0-9a-f-]+)$/i.exec(order.id); setEditingWalkIn({ id: converted?.[2] ?? order.id.replace(/^walk-in:/, ''), sourceHistoricalLogId: converted?.[1] ?? null, referenceCode: order.referenceCode, customerName: order.customerName, contactNumber: order.contactInfo, productService: order.orderItem, quantity: order.quantity, totalAmount: order.totalAmount ?? 0, paymentStatus: order.paymentStatus, orderDate: order.orderDate.slice(0, 10), completionStatus: order.status === 'Completed' ? 'Completed' : order.status === 'In Progress' ? 'In Progress' : order.status === 'Cancelled' ? 'Cancelled' : 'Pending', statusUpdatedAt: order.statusUpdatedAt, completedAt: order.completedAt, createdAt: now, updatedAt: now }); setWalkInEditError(null); setRecordMenuId(null); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-[#536F79] hover:bg-[#F5FAFC]"><Pencil className="h-4 w-4" />Edit walk-in order</button>}
+                {order.source === 'walk-in' && <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); setEditingWalkIn(toEditableWalkInOrder(order)); setWalkInEditError(null); setRecordMenuId(null); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-[#536F79] hover:bg-[#F5FAFC]"><Pencil className="h-4 w-4" />Edit walk-in order</button>}
                 <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); setDeleteOrderTarget(order); setRecordMenuId(null); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-[#A63A27] hover:bg-[#FFF0EA]"><Trash2 className="h-4 w-4" />Delete Record</button>
               </div></>}
             </div>
@@ -464,6 +506,24 @@ export function ClientsPage() {
       setDetailError(err instanceof Error ? err.message : 'Unable to load this customer’s details.');
     } finally {
       setDetailLoading(false);
+    }
+  }
+
+  async function editLatestWalkInOrder(client: ClientItem) {
+    setError(null);
+    try {
+      const detail = await apiRequest<{ client: ClientItem; orders?: OrderTransactionItem[] }>(
+        `/api/admin/clients/${encodeURIComponent(client.id)}`,
+      );
+      const order = detail.orders?.find((candidate) => candidate.source === 'walk-in');
+      if (!order) {
+        setError(`No editable walk-in order is available for ${client.fullName}.`);
+        return;
+      }
+      setEditingWalkIn(toEditableWalkInOrder(order));
+      setWalkInEditError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load this walk-in order for editing.');
     }
   }
 
@@ -601,16 +661,20 @@ export function ClientsPage() {
       )}
       {notice && <div role="status" className="rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-3 text-sm text-[#166534]">{notice}</div>}
 
-      <div aria-label="Filter customer records" className="inline-flex flex-wrap gap-1 rounded-xl border border-[#DCE8ED] bg-[#F5FAFC] p-1">
-        {([
-          ['all', 'All Customers'],
-          ['online', 'Online Customers'],
-          ['walk-in', 'Walk-in Customers'],
-        ] as const).map(([value, label]) => (
-          <button key={value} type="button" aria-pressed={sourceFilter === value} onClick={() => { setSourceFilter(value); setPage(1); }} className={`min-h-10 rounded-lg px-3 text-sm font-semibold transition-colors ${sourceFilter === value ? 'bg-white text-[#087fa1] shadow-sm' : 'text-[#667982] hover:bg-white/70'}`}>
-            {label}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="grid gap-1 text-xs font-semibold text-[#667982]">
+          Customer type
+          <select
+            aria-label="Filter customer records by type"
+            value={sourceFilter}
+            onChange={(event) => { setSourceFilter(event.target.value as CustomerSourceFilter); setPage(1); }}
+            className="h-10 min-w-48 rounded-xl border border-[#DCE8ED] bg-white px-3 text-sm font-medium text-[#26383F]"
+          >
+            <option value="all">All Customers</option>
+            <option value="online">Online Customers</option>
+            <option value="walk-in">Walk-in Customers</option>
+          </select>
+        </label>
       </div>
 
       <div className="relative max-w-md">
@@ -630,24 +694,27 @@ export function ClientsPage() {
 
       {/* One row per reliable customer identity, including online, walk-in, and legacy orders. */}
       <div className="w-full overflow-x-auto overscroll-x-contain rounded-2xl border border-[#DCE8ED] bg-white" role="region" aria-label="Customer records table; scroll horizontally on small screens" tabIndex={0}>
-        <table className="w-full min-w-[760px] text-left text-sm">
+        <table className="w-full min-w-[1120px] text-left text-sm">
           <thead className="border-b border-[#F5FAFC] text-xs font-semibold text-[#667982]">
             <tr>
               <th className="px-4 py-3.5">Name</th>
               <th className="px-4 py-3.5">Contact</th>
-              <th className="px-4 py-3.5">Completed orders</th>
-              <th className="px-4 py-3.5">Latest completion</th>
+              <th className="px-4 py-3.5">Service</th>
+              <th className="px-4 py-3.5">Quantity</th>
+              <th className="px-4 py-3.5">Total Price</th>
+              <th className="px-4 py-3.5">Date Requested</th>
+              <th className="px-4 py-3.5">Status</th>
               <th className="px-4 py-3.5 text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#F5FAFC]">
             {loading ? (
-              <tr><td colSpan={5} className="px-5 py-16 text-center text-base text-[#667982]">Loading customer records…</td></tr>
+              <tr><td colSpan={8} className="px-5 py-16 text-center text-base text-[#667982]">Loading customer records…</td></tr>
             ) : error && clients.length === 0 ? (
-              <tr><td colSpan={5} className="px-5 py-16 text-center text-base text-[#667982]">Customer records could not be loaded.</td></tr>
+              <tr><td colSpan={8} className="px-5 py-16 text-center text-base text-[#667982]">Customer records could not be loaded.</td></tr>
             ) : clients.length === 0 ? (
               <tr>
-                <td colSpan={5} className="px-5 py-16 text-center text-base text-[#667982]">
+                <td colSpan={8} className="px-5 py-16 text-center text-base text-[#667982]">
                   No customers match this filter and search.
                 </td>
               </tr>
@@ -667,16 +734,22 @@ export function ClientsPage() {
                     className="cursor-pointer hover:bg-[#F5FAFC] focus-visible:outline focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[#0799bf]"
                   >
                     <td className="px-4 py-3.5">
-                      <p className="font-semibold text-[#151515]">{client.fullName}</p>
+                      <button type="button" onClick={(event) => { event.stopPropagation(); void inspectClient(client.id); }} className="text-left font-semibold text-[#151515] hover:text-[#087fa1] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#0799bf]">{client.fullName}</button>
                       <p className="mt-0.5 text-xs text-[#667982]">{customerSourceLabel(client)}</p>
                     </td>
                     <td className="px-4 py-3.5 text-sm text-[#536F79]">{client.contactInfo || '—'}</td>
-                    <td className="px-4 py-3.5"><span className="inline-flex rounded-full bg-[#EAF5EC] px-2.5 py-1 text-xs font-semibold text-[#356348]">{client.completedOrderCount ?? 0} {(client.completedOrderCount ?? 0) === 1 ? 'order' : 'orders'}</span></td>
-                    <td className="px-4 py-3.5 text-xs text-[#667982] tabular-nums">{client.latestCompletedAt ? formatRecordDate(client.latestCompletedAt) : '—'}</td>
+                    <td className="max-w-64 px-4 py-3.5 text-sm text-[#26383F]">{getRecordServiceName(client)}</td>
+                    <td className="px-4 py-3.5 tabular-nums text-[#26383F]">{typeof client.quantity === 'number' ? client.quantity : '—'}</td>
+                    <td className="px-4 py-3.5 font-semibold tabular-nums text-[#087fa1]">{typeof client.totalPrice === 'number' ? formatRecordAmount(client.totalPrice) : '—'}</td>
+                    <td className="px-4 py-3.5 text-sm text-[#536F79] tabular-nums">{client.orderDate ? formatRecordDate(client.orderDate) : '—'}</td>
+                    <td className="px-4 py-3.5">
+                      <span className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold ${client.orderStatus === 'Done' || client.orderStatus === 'Completed' ? 'border-[#C8DDCB] bg-[#E6F0E5] text-[#356348]' : client.orderStatus === 'Cancelled' || client.orderStatus === 'Rejected' ? 'border-[#F2C5B9] bg-[#FFF0EA] text-[#A63A27]' : client.orderStatus === 'In Progress' ? 'border-[#BDD5E9] bg-[#DCEAF5] text-[#3D6788]' : 'border-[#F1D89E] bg-[#FCEBC5] text-[#896613]'}`}>{getRecordStatusLabel(client.orderStatus)}</span>
+                    </td>
                     <td className="relative px-4 py-3.5 text-right" onClick={(event) => event.stopPropagation()}>
                       <button type="button" onClick={() => setRecordMenuId((current) => current === client.id ? null : client.id)} aria-label={`Actions for ${client.fullName}`} aria-haspopup="menu" aria-expanded={recordMenuId === client.id} className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-[#536F79] hover:bg-[#F5FAFC]"><MoreVertical className="h-5 w-5" aria-hidden="true" /></button>
                       {recordMenuId === client.id && <><button type="button" aria-label="Close customer actions" className="fixed inset-0 z-20 cursor-default" onClick={() => setRecordMenuId(null)} /><div role="menu" className="absolute right-3 z-30 mt-1 w-56 rounded-xl border border-[#DCE8ED] bg-white p-1.5 text-left shadow-lg">
-                        {client.sourceTypes?.includes('walk-in') && <button type="button" role="menuitem" onClick={() => { setRecordMenuId(null); void inspectClient(client.id, 'history'); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-sm text-[#536F79] hover:bg-[#F5FAFC]"><Pencil className="h-4 w-4" aria-hidden="true" />Edit Record</button>}
+                        <button type="button" role="menuitem" onClick={() => { setRecordMenuId(null); void inspectClient(client.id); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-sm text-[#536F79] hover:bg-[#F5FAFC]">View Customer</button>
+                        {(client.sourceTypes?.some((source) => source === 'walk-in' || source === 'historical') || client.sourceType === 'walk-in') && <button type="button" role="menuitem" onClick={() => { setRecordMenuId(null); void editLatestWalkInOrder(client); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-sm text-[#536F79] hover:bg-[#F5FAFC]"><Pencil className="h-4 w-4" aria-hidden="true" />Edit</button>}
                         <button type="button" role="menuitem" onClick={() => { setRecordMenuId(null); void prepareDeleteCustomerRecords(client); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-sm text-[#A63A27] hover:bg-[#FFF0EA]"><Trash2 className="h-4 w-4" />Delete Record</button>
                       </div></>}
                     </td>

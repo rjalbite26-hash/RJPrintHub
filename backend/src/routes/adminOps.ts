@@ -462,10 +462,12 @@ function buildChartSeries(orders: OrderTransactionRecord[]) {
 }
 
 interface AggregatedCustomerRecord {
-  client: CustomerRecord & {
+  client: Omit<CustomerRecord, 'orderStatus'> & {
+    orderStatus: ClientOrderStatus | 'In Progress' | 'Completed' | 'Rejected';
     inquiryCount: number;
     completedOrderCount: number;
     latestCompletedAt?: string;
+    serviceId?: string;
     referenceCode: string;
     sourceType: 'online' | 'walk-in' | 'historical';
     sourceTypes: OrderTransactionRecord['source'][];
@@ -479,10 +481,17 @@ function normalizedOrderPhone(value: string): string {
   return phone ? phone.replace(/\D/g, '') : '';
 }
 
+function isCompletedTransaction(order: OrderTransactionRecord): boolean {
+  return order.status === 'Completed' || String(order.status) === 'Done';
+}
+
 function aggregateOrderCustomers(
   orders: OrderTransactionRecord[],
   profiles: CustomerRecord[],
 ): AggregatedCustomerRecord[] {
+  // A normalized transaction may be exposed through more than one joined
+  // source during migrations. Keep one copy per stable transaction identity.
+  const uniqueOrders = [...new Map(orders.map((order) => [`${order.source}:${order.id}`, order])).values()];
   const indexProfiles = (identity: (client: CustomerRecord) => string) => {
     const identities = new Map<string, string | null>();
     for (const client of profiles) {
@@ -512,9 +521,64 @@ function aggregateOrderCustomers(
     return `${order.source}:${order.id}`;
   };
 
+  // Link email-keyed online requests to phone-keyed walk-in orders only when
+  // that phone resolves to one unambiguous identity. Names are never used.
+  const orderIdentityKeys = new Map(uniqueOrders.map((order) => [order.id, getCustomerKey(order)]));
+  const keysByPhone = new Map<string, Set<string>>();
+  for (const order of uniqueOrders) {
+    const phone = normalizedOrderPhone(order.contactInfo);
+    if (!phone) continue;
+    const keys = keysByPhone.get(phone) ?? new Set<string>();
+    keys.add(orderIdentityKeys.get(order.id)!);
+    keysByPhone.set(phone, keys);
+  }
+  const parent = new Map<string, string>();
+  const find = (key: string): string => {
+    const current = parent.get(key);
+    if (!current) {
+      parent.set(key, key);
+      return key;
+    }
+    if (current === key) return key;
+    const root = find(current);
+    parent.set(key, root);
+    return root;
+  };
+  const union = (keys: string[]) => {
+    const root = find(keys[0]!);
+    for (const key of keys.slice(1)) parent.set(find(key), root);
+  };
+  for (const keys of keysByPhone.values()) {
+    if (keys.size < 2) continue;
+    const values = [...keys];
+    const customerIds = values.filter((key) => key.startsWith('customer:'));
+    const emails = values.filter((key) => key.startsWith('email:'));
+    if (customerIds.length > 1 || emails.length > 1) continue;
+    if (customerIds.length === 1 && emails.length === 1) {
+      const profile = profilesById.get(customerIds[0]!.slice('customer:'.length));
+      const profileEmail = profile ? extractCustomerEmail(profile.contactInfo) : '';
+      if (!profileEmail || profileEmail !== emails[0]!.slice('email:'.length)) continue;
+    }
+    union(values);
+  }
+  const canonicalIdentityByRoot = new Map<string, string>();
+  for (const key of parent.keys()) {
+    const root = find(key);
+    const current = canonicalIdentityByRoot.get(root);
+    const priority = (value: string) => value.startsWith('customer:') ? 0 : value.startsWith('email:') ? 1 : value.startsWith('phone:') ? 3 : 2;
+    if (!current || priority(key) < priority(current) || (priority(key) === priority(current) && key < current)) {
+      canonicalIdentityByRoot.set(root, key);
+    }
+  }
+  const resolvedCustomerKey = (order: OrderTransactionRecord): string => {
+    const baseKey = orderIdentityKeys.get(order.id)!;
+    if (!parent.has(baseKey)) return baseKey;
+    return canonicalIdentityByRoot.get(find(baseKey)) ?? baseKey;
+  };
+
   const groups = new Map<string, OrderTransactionRecord[]>();
-  for (const order of orders) {
-    const key = getCustomerKey(order);
+  for (const order of uniqueOrders) {
+    const key = resolvedCustomerKey(order);
     const group = groups.get(key) ?? [];
     group.push({ ...order, customerKey: key });
     groups.set(key, group);
@@ -529,9 +593,7 @@ function aggregateOrderCustomers(
     const oldest = customerOrders[customerOrders.length - 1]!;
     const profileId = customerKey.startsWith('customer:') ? customerKey.slice('customer:'.length) : '';
     const profile = profilesById.get(profileId);
-    // A completed order may later be reopened for follow-up. Its retained
-    // completion timestamp still makes the transaction part of Customer Records.
-    const completedOrders = customerOrders.filter((order) => order.status === 'Completed' || Boolean(order.completedAt));
+    const completedOrders = customerOrders.filter(isCompletedTransaction);
     const sourceTypes = [...new Set(customerOrders.map((order) => order.source))];
     const sourceType = sourceTypes.some((source) => source === 'online' || source === 'legacy')
       ? 'online'
@@ -540,7 +602,12 @@ function aggregateOrderCustomers(
     const latestCompletedAt = completedOrders
       .map((order) => order.completedAt ?? order.statusUpdatedAt)
       .sort((first, second) => new Date(second).getTime() - new Date(first).getTime())[0];
-    const status = newest.status === 'Completed' ? 'Done' : newest.status === 'Cancelled' ? 'Cancelled' : 'Pending';
+    const newestStatus = String(newest.status);
+    const orderStatus: ClientOrderStatus | 'In Progress' | 'Completed' | 'Rejected' = isCompletedTransaction(newest)
+      ? 'Done'
+      : newestStatus === 'Cancelled' ? 'Cancelled'
+        : newestStatus === 'In Progress' ? 'In Progress'
+          : newestStatus === 'Rejected' ? 'Rejected' : 'Pending';
     return {
       customerKey,
       orders: customerOrders,
@@ -550,10 +617,11 @@ function aggregateOrderCustomers(
         contactInfo: profile?.contactInfo ?? newest.contactInfo ?? '',
         notes: profile?.notes ?? '',
         orderItem: newest.orderItem,
+        ...(newest.serviceId ? { serviceId: newest.serviceId } : {}),
         quantity: newest.quantity,
         totalPrice: newest.totalAmount ?? undefined,
         orderDate: newest.orderDate,
-        orderStatus: status,
+        orderStatus,
         statusUpdatedAt: newest.statusUpdatedAt,
         createdAt: profile?.createdAt ?? oldest.createdAt,
         updatedAt: profile?.updatedAt ?? newest.statusUpdatedAt,
@@ -1977,15 +2045,13 @@ export function createAdminOpsRouter(store: BackendStore): Router {
     if (scope === 'customer-records') {
       const source = cleanText(req.query.source) || 'all';
       const [orders, profiles] = await Promise.all([store.listOrderTransactions(), store.listClients()]);
-      // Customer Records represents customers who have completed at least one
-      // transaction. Keep the rest of their orders in the aggregate so the
-      // customer history and latest-order summary remain complete.
-      let records = aggregateOrderCustomers(orders, profiles)
-        .filter((record) => record.client.completedOrderCount > 0);
+      // Keep a single identity row for every customer with an order, regardless
+      // of status. Completed-order totals are calculated separately in profiles.
+      let records = aggregateOrderCustomers(orders, profiles);
       if (source === 'online') {
         records = records.filter((record) => record.client.sourceTypes.some((kind) => kind === 'online' || kind === 'legacy'));
       } else if (source === 'walk-in') {
-        records = records.filter((record) => record.client.sourceTypes.includes('walk-in'));
+        records = records.filter((record) => record.client.sourceTypes.some((kind) => kind === 'walk-in' || kind === 'historical'));
       }
       if (search) {
         const query = search.toLocaleLowerCase();
@@ -2013,8 +2079,8 @@ export function createAdminOpsRouter(store: BackendStore): Router {
         }));
       }
       if (sort === 'name') records.sort((a, b) => a.client.fullName.localeCompare(b.client.fullName));
-      else if (sort === 'oldest' || sort === 'date_asc' || sort === 'time_asc') records.sort((a, b) => new Date(a.client.statusUpdatedAt ?? a.client.updatedAt).getTime() - new Date(b.client.statusUpdatedAt ?? b.client.updatedAt).getTime());
-      else records.sort((a, b) => new Date(b.client.statusUpdatedAt ?? b.client.updatedAt).getTime() - new Date(a.client.statusUpdatedAt ?? a.client.updatedAt).getTime());
+      else if (sort === 'oldest' || sort === 'date_asc' || sort === 'time_asc') records.sort((a, b) => new Date(a.client.orderDate ?? a.client.createdAt).getTime() - new Date(b.client.orderDate ?? b.client.createdAt).getTime());
+      else records.sort((a, b) => new Date(b.client.orderDate ?? b.client.createdAt).getTime() - new Date(a.client.orderDate ?? a.client.createdAt).getTime());
       const total = records.length;
       const clients = records.slice((page - 1) * pageSize, page * pageSize).map((record) => record.client);
       res.setHeader('Cache-Control', 'no-store');

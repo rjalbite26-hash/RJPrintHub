@@ -521,9 +521,28 @@ function aggregateOrderCustomers(
     return `${order.source}:${order.id}`;
   };
 
-  // Link email-keyed online requests to phone-keyed walk-in orders only when
-  // that phone resolves to one unambiguous identity. Names are never used.
+  // Keep phone-based linking conservative when an order has no account/email.
+  // Names are never used as customer identity keys.
   const orderIdentityKeys = new Map(uniqueOrders.map((order) => [order.id, getCustomerKey(order)]));
+  const keysByEmail = new Map<string, Set<string>>();
+  const addEmailIdentity = (value: string, key: string) => {
+    const email = extractCustomerEmail(value);
+    if (!email) return;
+    const keys = keysByEmail.get(email) ?? new Set<string>();
+    keys.add(key);
+    keysByEmail.set(email, keys);
+  };
+  // Email is a normalized identity across account-linked orders, duplicate
+  // customer profile rows, and guest orders. Union those aliases so name
+  // spelling/capitalization changes cannot create a second customer row.
+  for (const profile of profiles) {
+    addEmailIdentity(profile.contactInfo, `customer:${profile.id}`);
+  }
+  for (const order of uniqueOrders) {
+    const identity = orderIdentityKeys.get(order.id)!;
+    addEmailIdentity(order.customerEmail ?? '', identity);
+    addEmailIdentity(order.contactInfo, identity);
+  }
   const keysByPhone = new Map<string, Set<string>>();
   for (const order of uniqueOrders) {
     const phone = normalizedOrderPhone(order.contactInfo);
@@ -548,6 +567,9 @@ function aggregateOrderCustomers(
     const root = find(keys[0]!);
     for (const key of keys.slice(1)) parent.set(find(key), root);
   };
+  for (const keys of keysByEmail.values()) {
+    if (keys.size > 1) union([...keys]);
+  }
   for (const keys of keysByPhone.values()) {
     if (keys.size < 2) continue;
     const values = [...keys];

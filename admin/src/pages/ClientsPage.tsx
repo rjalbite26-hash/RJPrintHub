@@ -688,6 +688,8 @@ export function ClientsPage() {
         />
       </div>
 
+      {sourceFilter !== 'online' && <WalkInOrdersPanel visible search={search} onNotice={setNotice} />}
+
       {/* One row per reliable customer identity, including online, walk-in, and legacy orders. */}
       <div className="w-full overflow-x-auto overscroll-x-contain rounded-2xl border border-[#DCE8ED] bg-white" role="region" aria-label="Customer records table; scroll horizontally on small screens" tabIndex={0}>
         <table className="w-full min-w-[1120px] text-left text-sm">
@@ -782,7 +784,6 @@ export function ClientsPage() {
           </div>
         )}
       </div>
-      {sourceFilter !== 'online' && <WalkInOrdersPanel visible search={search} onNotice={setNotice} />}
 
       {/* Customer Record Detail Panel */}
       {selectedDetail && (

@@ -636,6 +636,19 @@ function aggregateOrderCustomers(
   });
 }
 
+function normalizeAggregateCustomerId(id: string): string {
+  if (!id.startsWith('record:')) return id;
+  const customerKey = id.slice('record:'.length);
+  try {
+    // The customer key is URI-encoded when returned to the admin UI, then the
+    // whole ID is URI-encoded again when used as a route parameter. Proxies can
+    // decode either one or both layers, so normalize the key before matching.
+    return `record:${encodeURIComponent(decodeURIComponent(customerKey))}`;
+  } catch {
+    return id;
+  }
+}
+
 export function createAdminOpsRouter(store: BackendStore): Router {
   const router = Router();
   router.use(requireAdminSession(store, { minStage: 'mfa_verified' }));
@@ -2214,7 +2227,8 @@ export function createAdminOpsRouter(store: BackendStore): Router {
   }), async (req: AuthenticatedAdminRequest, res) => {
     const id = cleanText(req.params.id);
     const [orders, profiles] = await Promise.all([store.listOrderTransactions(), store.listClients()]);
-    const record = aggregateOrderCustomers(orders, profiles).find((item) => item.client.id === id);
+    const recordId = normalizeAggregateCustomerId(id);
+    const record = aggregateOrderCustomers(orders, profiles).find((item) => item.client.id === recordId);
     if (!record) { res.status(404).json({ error: 'Customer order records not found.' }); return; }
     const deleted = await store.deleteOrderTransactions(record.orders.map((order) => order.id));
     if (deleted.length === 0) { res.status(404).json({ error: 'No customer order records could be removed.' }); return; }
@@ -2233,7 +2247,8 @@ export function createAdminOpsRouter(store: BackendStore): Router {
     const id = cleanText(req.params.id);
     if (id.startsWith('record:') || isValidId(id)) {
       const [orders, profiles] = await Promise.all([store.listOrderTransactions(), store.listClients()]);
-      const record = aggregateOrderCustomers(orders, profiles).find((item) => item.client.id === id);
+      const recordId = normalizeAggregateCustomerId(id);
+      const record = aggregateOrderCustomers(orders, profiles).find((item) => item.client.id === recordId);
       if (!record && id.startsWith('record:')) {
         res.status(404).json({ error: 'Customer not found.' });
         return;

@@ -8,6 +8,10 @@ interface ShopRouteMapProps {
   start: RouteCoordinate;
   startLabel: string;
   destination: RouteCoordinate;
+  showRoute?: boolean;
+  initialZoom?: number;
+  showDestinationLabel?: boolean;
+  destinationLabel?: string;
 }
 
 interface Point {
@@ -35,7 +39,16 @@ function project([longitude, latitude]: RouteCoordinate, zoom: number): Point {
   };
 }
 
-export function ShopRouteMap({ coordinates, start, startLabel, destination }: ShopRouteMapProps) {
+export function ShopRouteMap({
+  coordinates,
+  start,
+  startLabel,
+  destination,
+  showRoute = true,
+  initialZoom = 15,
+  showDestinationLabel = false,
+  destinationLabel = 'RJ Print HUB',
+}: ShopRouteMapProps) {
   const mapRef = useRef<HTMLDivElement>(null);
   const activePointersRef = useRef(new Map<number, Point>());
   const dragRef = useRef<{
@@ -78,10 +91,9 @@ export function ShopRouteMap({ coordinates, start, startLabel, destination }: Sh
     const spanX = Math.max(0.00001, maxX - minX);
     const spanY = Math.max(0.00001, maxY - minY);
     const fit = Math.min((size.width - 104) / spanX, (size.height - 104) / spanY);
-    const fittedZoom = Math.max(
-      7,
-      Math.min(19, Math.floor(Math.log2(Math.max(fit, 1)))),
-    );
+    const fittedZoom = coordinates.length > 1
+      ? Math.max(7, Math.min(19, Math.floor(Math.log2(Math.max(fit, 1)))))
+      : Math.max(7, Math.min(19, Math.round(initialZoom)));
     const zoom = Math.max(7, Math.min(19, fittedZoom + zoomOffset));
     // min/max are projected at zoom 0, so only the zoom scale belongs here.
     // Multiplying by TILE_SIZE again shifts the center 256x off the tile grid.
@@ -90,7 +102,7 @@ export function ShopRouteMap({ coordinates, start, startLabel, destination }: Sh
       zoom,
       center: { x: ((minX + maxX) / 2) * zoomScale, y: ((minY + maxY) / 2) * zoomScale },
     };
-  }, [coordinates, size, zoomOffset]);
+  }, [coordinates, initialZoom, size, zoomOffset]);
 
   const interactionRef = useRef({ zoom: bounds.zoom, size, dragOffset });
   interactionRef.current = { zoom: bounds.zoom, size, dragOffset };
@@ -292,7 +304,7 @@ export function ShopRouteMap({ coordinates, start, startLabel, destination }: Sh
       ref={mapRef}
       className={`relative h-[18rem] w-full min-w-0 max-w-full touch-none select-none overflow-hidden bg-[#E8EFF0] sm:h-[21rem] lg:h-[23rem] ${dragging ? 'cursor-grabbing' : 'cursor-grab'}`}
       role="group"
-      aria-label={`Map showing the driving route from ${startLabel} to RJ Print HUB. Use the mouse wheel to zoom and drag to move the map.`}
+      aria-label={`${showRoute ? `Map showing the driving route from ${startLabel} to RJ Print HUB.` : 'Map showing RJ Print HUB.'} Use the mouse wheel to zoom and drag to move the map.`}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={finishPointerDrag}
@@ -328,17 +340,30 @@ export function ShopRouteMap({ coordinates, start, startLabel, destination }: Sh
           }}
         />
       ))}
-      <svg
-        className="pointer-events-none absolute inset-0 h-full w-full"
-        style={{ zIndex: 2 }}
-        viewBox={`0 0 ${size.width} ${size.height}`}
-        preserveAspectRatio="none"
-        aria-hidden="true"
-      >
-        <polyline points={routePoints} fill="none" stroke="white" strokeWidth="10" strokeLinecap="round" strokeLinejoin="round" />
-        <polyline points={routePoints} fill="none" stroke="#0799bf" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-      <span className="pointer-events-none absolute h-5 w-5 rounded-full border-[3px] border-white bg-[#2563eb] shadow-md" style={{ left: startPoint.x - originX - 10, top: startPoint.y - originY - 10, zIndex: 3 }} aria-hidden="true" />
+      {showRoute && (
+        <>
+          <svg
+            className="pointer-events-none absolute inset-0 h-full w-full"
+            style={{ zIndex: 2 }}
+            viewBox={`0 0 ${size.width} ${size.height}`}
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <polyline points={routePoints} fill="none" stroke="white" strokeWidth="10" strokeLinecap="round" strokeLinejoin="round" />
+            <polyline points={routePoints} fill="none" stroke="#0799bf" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <span className="pointer-events-none absolute h-5 w-5 rounded-full border-[3px] border-white bg-[#2563eb] shadow-md" style={{ left: startPoint.x - originX - 10, top: startPoint.y - originY - 10, zIndex: 3 }} aria-hidden="true" />
+        </>
+      )}
+      {showDestinationLabel && (
+        <span
+          className="pointer-events-none absolute -translate-x-1/2 -translate-y-full whitespace-nowrap rounded-lg border border-[#D9E4E7] bg-white px-3 py-2 text-xs font-semibold text-[#263943] shadow-lg sm:text-sm"
+          style={{ left: destinationPoint.x - originX, top: destinationPoint.y - originY - 48, zIndex: 4 }}
+          aria-hidden="true"
+        >
+          {destinationLabel}
+        </span>
+      )}
       <span className="pointer-events-none absolute -translate-x-1/2 -translate-y-full drop-shadow-md" style={{ left: destinationPoint.x - originX, top: destinationPoint.y - originY, zIndex: 4 }} aria-hidden="true">
         <MapPin className="h-10 w-10 fill-[#0799bf] text-white" strokeWidth={1.8} />
       </span>

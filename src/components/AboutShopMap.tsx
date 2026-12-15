@@ -125,8 +125,6 @@ export function AboutShopMap() {
   const { t } = useLanguage();
   const { latitude, longitude } = SHOP_DELIVERY_ORIGIN;
   const destination: RouteCoordinate = [longitude, latitude];
-  const bounds = [longitude - 0.018, latitude - 0.009, longitude + 0.018, latitude + 0.009].join(',');
-  const mapUrl = `https://www.openstreetmap.org/export/embed.html?bbox=${encodeURIComponent(bounds)}&layer=mapnik`;
   const [route, setRoute] = useState<DirectionsRoute | null>(null);
   const [loadingDirections, setLoadingDirections] = useState(false);
   const [directionsError, setDirectionsError] = useState('');
@@ -406,21 +404,16 @@ export function AboutShopMap() {
             </ol>
           </>
         ) : (
-          <div className="relative isolate h-[18rem] overflow-hidden bg-[#F2F6F6] sm:h-[21rem] lg:h-[23rem]">
-            <iframe
-              title={t('Map showing the RJ Print HUB shop in Andili, Mawab')}
-              src={mapUrl}
-              loading="lazy"
-              referrerPolicy="no-referrer-when-downgrade"
-              className="absolute inset-0 h-full w-full border-0"
-            />
-            <div className="pointer-events-none absolute left-1/2 top-1/2 z-10 flex -translate-x-1/2 -translate-y-[92%] flex-col items-center">
-              <span className="mb-2 max-w-[min(15rem,75vw)] truncate rounded-lg border border-[#D9E4E7] bg-white px-3 py-2 text-xs font-semibold text-[#263943] shadow-lg sm:text-sm">{t('RJ Print HUB')}</span>
-              <span className="grid h-11 w-11 place-items-center rounded-full border-[3px] border-white bg-[#0799bf] text-white shadow-[0_4px_14px_rgba(8,127,161,0.35)]">
-                <DuotoneMapPinIcon className="h-6 w-6" aria-hidden="true" />
-              </span>
-            </div>
-          </div>
+          <ShopRouteMap
+            coordinates={[destination]}
+            start={destination}
+            startLabel=""
+            destination={destination}
+            showRoute={false}
+            initialZoom={15}
+            showDestinationLabel
+            destinationLabel={t('RJ Print HUB')}
+          />
         )}
 
         <div className="flex items-center justify-between gap-3 border-t border-[var(--line)] bg-[var(--surface-soft)] px-4 py-3 sm:px-5">

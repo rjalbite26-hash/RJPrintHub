@@ -20,6 +20,16 @@ describe('AboutShopMap directions', () => {
     }
   });
 
+  it('renders the shop as a responsive tile map before directions are requested', () => {
+    const { container } = render(<AboutShopMap />);
+
+    expect(screen.queryByTitle(/Map showing the RJ Print HUB shop/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('group', { name: /Map showing RJ Print HUB/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Zoom in on route map' })).toBeInTheDocument();
+    expect(container.querySelector('img[src^="https://tile.openstreetmap.org/"]')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /OpenStreetMap contributors/i })).toBeInTheDocument();
+  });
+
   it('checks browser permission support and offers retry/manual directions when location is denied', async () => {
     Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true });
     const getCurrentPosition = vi.fn((_success: PositionCallback, error: PositionErrorCallback) => {

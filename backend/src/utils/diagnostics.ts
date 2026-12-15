@@ -12,7 +12,8 @@ function safeErrorSummary(error: unknown): Record<string, unknown> {
 
   return {
     errorName: candidate?.name || 'UnknownError',
-    ...(typeof code === 'string' && /^[A-Z0-9_.-]{1,40}$/i.test(code) ? { errorCode: code } : {}),
+    // Firebase error codes are namespaced (for example, auth/invalid-continue-uri).
+    ...(typeof code === 'string' && /^[A-Z0-9_./-]{1,80}$/i.test(code) ? { errorCode: code } : {}),
     ...(stackFrames?.length ? { stackFrames } : {}),
   };
 }

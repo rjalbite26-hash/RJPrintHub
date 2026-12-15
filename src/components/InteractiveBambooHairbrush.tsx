@@ -161,14 +161,15 @@ function createEngravingTexture(engraving: BambooHairbrushEngraving) {
 
   const text = engraving.text.trim();
   if (text) {
-    const maxWidth = canvas.width * (isHead ? 0.9 : 0.58);
-    const maxHeight = canvas.height * 0.62;
+    const landscape = engraving.orientation === 'landscape';
+    const maxWidth = (landscape ? canvas.height : canvas.width) * (isHead ? 0.9 : 0.58);
+    const maxHeight = (landscape ? canvas.width : canvas.height) * 0.62;
     let effectiveFontSize = engraving.fontSize;
     let lines: string[] = [];
     let lineHeight = effectiveFontSize * 1.15;
 
     for (let attempt = 0; attempt < 32; attempt += 1) {
-      context.font = `${effectiveFontSize}px "${engraving.fontFamily}", sans-serif`;
+      context.font = `${engraving.bold ? '700' : '400'} ${effectiveFontSize}px "${engraving.fontFamily}", sans-serif`;
       // The brush head is a wide, shallow engraving area. Keep it on one
       // horizontal line and reduce the font until the whole string fits.
       lines = isHead ? [text.replace(/\s+/g, ' ')] : wrapEngravingText(context, text, maxWidth);
@@ -179,15 +180,23 @@ function createEngravingTexture(engraving: BambooHairbrushEngraving) {
       effectiveFontSize *= 0.91;
     }
 
-    context.font = `${effectiveFontSize}px "${engraving.fontFamily}", sans-serif`;
+    context.font = `${engraving.bold ? '700' : '400'} ${effectiveFontSize}px "${engraving.fontFamily}", sans-serif`;
     context.fillStyle = '#15120e';
     context.textAlign = 'center';
     context.textBaseline = 'middle';
-    const centerX = canvas.width / 2 + (engraving.horizontal / 50) * canvas.width * (isHead ? 0.24 : 0.12);
-    const centerY = canvas.height / 2 + (engraving.vertical / 50) * canvas.height * (isHead ? 0.12 : 0.24);
-    const firstLineY = centerY - ((lines.length - 1) * lineHeight) / 2;
+    const widestLine = Math.max(...lines.map((line) => context.measureText(line).width), 1);
+    const textBlockHeight = lines.length * lineHeight;
+    const visualTextWidth = landscape ? textBlockHeight : widestLine;
+    const visualTextHeight = landscape ? widestLine : textBlockHeight;
+    const maxHorizontalOffset = Math.max(0, (canvas.width - visualTextWidth) / 2) * 0.82;
+    const maxVerticalOffset = Math.max(0, (canvas.height - visualTextHeight) / 2) * 0.82;
+    const centerX = canvas.width / 2 + (engraving.horizontal / 50) * maxHorizontalOffset;
+    const centerY = canvas.height / 2 + (engraving.vertical / 50) * maxVerticalOffset;
+    context.translate(centerX, centerY);
+    if (landscape) context.rotate(Math.PI / 2);
+    const firstLineY = -((lines.length - 1) * lineHeight) / 2;
     lines.forEach((line, index) => {
-      context.fillText(line, centerX, firstLineY + index * lineHeight, maxWidth);
+      context.fillText(line, 0, firstLineY + index * lineHeight, maxWidth);
     });
   }
   context.restore();

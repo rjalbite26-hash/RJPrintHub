@@ -1,7 +1,7 @@
 import type { KeyboardEvent } from 'react';
 import { X } from 'lucide-react';
 import { ContainedDropdown } from './ContainedDropdown';
-import type { BambooHairbrushEngraving, BambooHairbrushPlacement } from './BambooHairbrushTypes';
+import type { BambooHairbrushEngraving, BambooHairbrushOrientation, BambooHairbrushPlacement } from './BambooHairbrushTypes';
 
 interface BambooHairbrushEngravingControlsProps {
   active: boolean;
@@ -80,6 +80,23 @@ export function BambooHairbrushEngravingControls({
             <small>{engraving.text.length}/28 characters</small>
           </label>
 
+          <fieldset className="bamboo-hairbrush-engraving-controls__orientation" disabled={!active}>
+            <legend>Text orientation</legend>
+            <div role="group" aria-label="Engraving text orientation">
+              {(['portrait', 'landscape'] as const).map((orientation: BambooHairbrushOrientation) => (
+                <button
+                  key={orientation}
+                  type="button"
+                  className={engraving.orientation === orientation ? 'is-active' : ''}
+                  aria-pressed={engraving.orientation === orientation}
+                  onClick={() => onEngravingChange({ ...engraving, orientation })}
+                >
+                  {orientation === 'portrait' ? 'Portrait' : 'Landscape'}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+
           <div className="bamboo-hairbrush-engraving-controls__select-row">
             <label className="bamboo-hairbrush-engraving-controls__field">
               <span>Placement</span>
@@ -112,6 +129,18 @@ export function BambooHairbrushEngravingControls({
             </label>
           </div>
 
+          <div className="bamboo-hairbrush-engraving-controls__bold-row">
+            <button
+              type="button"
+              className={`bamboo-hairbrush-engraving-controls__bold${engraving.bold ? ' is-active' : ''}`}
+              aria-pressed={engraving.bold}
+              onClick={() => onEngravingChange({ ...engraving, bold: !engraving.bold })}
+              disabled={!active}
+            >
+              <strong aria-hidden="true">B</strong><span>Bold</span>
+            </button>
+          </div>
+
           <label className="bamboo-hairbrush-engraving-controls__range">
             <span>Font size</span>
             <input
@@ -133,7 +162,7 @@ export function BambooHairbrushEngravingControls({
             <output>{engraving.fontSize} px</output>
           </label>
           <label className="bamboo-hairbrush-engraving-controls__range">
-            <span>Horizontal position</span>
+            <span>Left / right position</span>
             <input
               type="range"
               min={-50}
@@ -148,12 +177,12 @@ export function BambooHairbrushEngravingControls({
               onKeyUp={() => onAdjustingChange(false)}
               onBlur={() => onAdjustingChange(false)}
               disabled={!active}
-              aria-label="Engraving horizontal position"
+              aria-label="Move engraving left or right"
             />
             <output>{engraving.horizontal}</output>
           </label>
           <label className="bamboo-hairbrush-engraving-controls__range">
-            <span>Vertical position</span>
+            <span>Up / down position</span>
             <input
               type="range"
               min={-50}
@@ -168,7 +197,7 @@ export function BambooHairbrushEngravingControls({
               onKeyUp={() => onAdjustingChange(false)}
               onBlur={() => onAdjustingChange(false)}
               disabled={!active}
-              aria-label="Engraving vertical position"
+              aria-label="Move engraving up or down"
             />
             <output>{engraving.vertical}</output>
           </label>

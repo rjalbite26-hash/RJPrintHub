@@ -24,15 +24,17 @@ interface BambooHairbrushProductCardProps {
 const INITIAL_ENGRAVING: BambooHairbrushEngraving = {
   text: '',
   placement: 'front-handle',
+  orientation: 'portrait',
   fontFamily: 'Arial',
   fontSize: 440,
   horizontal: 0,
   vertical: 0,
+  bold: false,
 };
 
 const PLACEMENT_LABELS: Record<BambooHairbrushPlacement, string> = {
-  'front-handle': 'Front handle',
-  'back-handle': 'Back handle',
+  'front-handle': 'Handle (front)',
+  'back-handle': 'Handle',
   'brush-head': 'Brush head',
 };
 
@@ -58,11 +60,22 @@ export function BambooHairbrushProductCard({
 
   const requestHairbrush = () => {
     const preview = previewCaptureRef.current?.();
+    const orderFieldAnswers = [
+      { key: 'bambooEngravingText', label: 'Engraving text', value: engraving.text.trim() || '(none)' },
+      { key: 'bambooEngravingOrientation', label: 'Engraving orientation', value: engraving.orientation === 'landscape' ? 'Landscape' : 'Portrait' },
+      { key: 'bambooEngravingPlacement', label: 'Engraving placement', value: PLACEMENT_LABELS[engraving.placement] },
+      { key: 'bambooEngravingFontFamily', label: 'Engraving font family', value: engraving.fontFamily },
+      { key: 'bambooEngravingFontSize', label: 'Engraving font size', value: `${engraving.fontSize} px` },
+      { key: 'bambooEngravingBold', label: 'Bold engraving', value: engraving.bold ? 'Yes' : 'No' },
+      { key: 'bambooEngravingHorizontalPosition', label: 'Engraving left/right position', value: String(engraving.horizontal) },
+      { key: 'bambooEngravingVerticalPosition', label: 'Engraving up/down position', value: String(engraving.vertical) },
+    ];
     onRequest({
-      text: `Custom bamboo hairbrush — ₱150 each\nPersonalized laser engraving · Made to make it yours.\nEngraving text: ${engraving.text.trim() || '(none)'}\nPlacement: ${PLACEMENT_LABELS[engraving.placement]}\nFont family: ${engraving.fontFamily}\nFont size: ${engraving.fontSize} px\nPosition: horizontal ${engraving.horizontal}, vertical ${engraving.vertical}.`,
+      text: `Custom bamboo hairbrush — ₱150 each\nPersonalized laser engraving · Made to make it yours.\n${orderFieldAnswers.map((answer) => `${answer.label}: ${answer.value}`).join('\n')}.`,
       imageDataUrl: preview ?? undefined,
       quantity: 1,
       serviceNames: ['Laser Engraving'],
+      orderFieldAnswers,
     });
   };
 

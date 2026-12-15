@@ -1117,6 +1117,67 @@
   gap: 8px;
 }
 
+.bamboo-hairbrush-engraving-controls__orientation legend {
+  margin-bottom: 5px;
+  color: #4d4a40;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.bamboo-hairbrush-engraving-controls__orientation {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.bamboo-hairbrush-engraving-controls__orientation > div {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.bamboo-hairbrush-engraving-controls__orientation button,
+.bamboo-hairbrush-engraving-controls__bold {
+  min-height: 32px;
+  border: 1px solid #d8d4ca;
+  border-radius: 7px;
+  background: #fff;
+  color: #4d4a40;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.bamboo-hairbrush-engraving-controls__orientation button.is-active,
+.bamboo-hairbrush-engraving-controls__bold.is-active {
+  border-color: #079abd;
+  background: #e5f8fc;
+  color: #087f9f;
+}
+
+.bamboo-hairbrush-engraving-controls__bold-row {
+  display: grid;
+  grid-template-columns: 1fr;
+  justify-items: end;
+}
+
+.bamboo-hairbrush-engraving-controls__bold {
+  display: inline-flex;
+  min-width: 72px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 10px;
+}
+
+.bamboo-hairbrush-engraving-controls__bold:disabled,
+.bamboo-hairbrush-engraving-controls__orientation button:disabled {
+  cursor: not-allowed;
+  opacity: .5;
+}
+
 .bamboo-hairbrush-engraving-controls__range {
   display: grid;
   grid-template-columns: 118px minmax(70px, 1fr) 54px;
@@ -1146,6 +1207,8 @@
 
 .bamboo-hairbrush-engraving-controls__toggle:focus-visible,
 .bamboo-hairbrush-engraving-controls__close:focus-visible,
+.bamboo-hairbrush-engraving-controls__orientation button:focus-visible,
+.bamboo-hairbrush-engraving-controls__bold:focus-visible,
 .bamboo-hairbrush-engraving-controls__field input:focus-visible,
 .bamboo-hairbrush-engraving-controls__field select:focus-visible,
 .bamboo-hairbrush-engraving-controls__range input:focus-visible {

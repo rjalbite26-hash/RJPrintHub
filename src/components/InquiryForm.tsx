@@ -18,7 +18,7 @@ import { getLaserEngravingItem } from '../data/laserEngravingItems';
 import { getServiceImageOptions, IMAGE_OPTION_FIELD_BY_SERVICE } from '../data/serviceImageOptions';
 import { getSintraBoardSizeImage } from '../data/sintraBoardSizeOptions';
 import { MagnetStyleImagePreview } from './MagnetStyleArtwork';
-import type { CustomerAddress, Inquiry, InquiryAttachmentDraft, InquiryDraft, ValidationErrors } from '../types/domain';
+import type { CustomerAddress, Inquiry, InquiryAttachmentDraft, InquiryDraft, ServiceOrderFieldAnswer, ValidationErrors } from '../types/domain';
 import { StatusBadge } from './StatusBadge';
 
 interface InquiryFormProps {
@@ -26,6 +26,7 @@ interface InquiryFormProps {
   initialMessage?: string;
   initialQuantity?: number;
   initialImageDataUrl?: string;
+  initialOrderFieldAnswers?: ServiceOrderFieldAnswer[];
   hideServiceSelect?: boolean;
   showQuantity?: boolean;
   messageLabel?: string;
@@ -183,6 +184,7 @@ export function InquiryForm({
   initialMessage,
   initialQuantity = 1,
   initialImageDataUrl,
+  initialOrderFieldAnswers,
   hideServiceSelect = false,
   showQuantity = false,
   messageLabel,
@@ -1051,7 +1053,11 @@ export function InquiryForm({
       imageDataUrl: uploadedDesigns[0]?.dataUrl ?? draft.imageDataUrl ?? activeInitialImageDataUrl,
       attachmentFileName: uploadedDesigns[0]?.fileName,
       attachments: uploadedDesigns.length ? uploadedDesigns : undefined,
-      orderFieldAnswers: [...orderFieldAnswers, ...fulfillmentAnswers],
+      orderFieldAnswers: [
+        ...orderFieldAnswers,
+        ...(initialOrderFieldAnswers ?? []).filter((answer) => answer.key.startsWith('bambooEngraving')),
+        ...fulfillmentAnswers,
+      ],
       message: [draft.message.trim(), orderDetails, addressText ? `${t('Delivery/pickup address')}: ${addressText}` : '']
         .filter(Boolean)
         .join('\n\n'),

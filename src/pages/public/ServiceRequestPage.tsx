@@ -439,6 +439,7 @@ export function ServiceRequestPage() {
               initialMessage={initialMessage}
               initialQuantity={draft.quantity ?? 1}
               initialImageDataUrl={draft.imageDataUrl}
+              initialOrderFieldAnswers={draft.orderFieldAnswers}
               hideServiceSelect
               showServiceOrderFields
               showQuantity

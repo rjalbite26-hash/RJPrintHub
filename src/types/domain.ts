@@ -83,6 +83,7 @@ export interface ChatDraftPayload {
   imageDataUrl?: string;
   quantity?: number;
   serviceNames?: string[];
+  orderFieldAnswers?: ServiceOrderFieldAnswer[];
 }
 
 export interface CustomerReview {

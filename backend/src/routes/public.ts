@@ -63,6 +63,62 @@ function sanitizeAvatarUrl(raw: unknown): string | undefined {
   return undefined;
 }
 
+const BAMBOO_ENGRAVING_FIELD_LABELS: Record<string, string> = {
+  bambooEngravingText: 'Engraving text',
+  bambooEngravingOrientation: 'Engraving orientation',
+  bambooEngravingPlacement: 'Engraving placement',
+  bambooEngravingFontFamily: 'Engraving font family',
+  bambooEngravingFontSize: 'Engraving font size',
+  bambooEngravingBold: 'Bold engraving',
+  bambooEngravingHorizontalPosition: 'Engraving left/right position',
+  bambooEngravingVerticalPosition: 'Engraving up/down position',
+};
+
+function validateBambooEngravingAnswers(raw: unknown): { error: string | null; answers: Array<{ key: string; label: string; value: string }> } {
+  if (raw === undefined || (Array.isArray(raw) && raw.length === 0)) return { error: null, answers: [] };
+  if (!Array.isArray(raw) || raw.length > 8) return { error: 'Please review the hairbrush engraving details and try again.', answers: [] };
+
+  const values = new Map<string, string>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { error: 'Please review the hairbrush engraving details and try again.', answers: [] };
+    const item = entry as Record<string, unknown>;
+    const key = typeof item.key === 'string' ? item.key : '';
+    const value = typeof item.value === 'string' ? item.value.trim() : '';
+    if (!Object.prototype.hasOwnProperty.call(BAMBOO_ENGRAVING_FIELD_LABELS, key) || values.has(key) || value.length > 500 || !isSafeText(value)) {
+      return { error: 'Please review the hairbrush engraving details and try again.', answers: [] };
+    }
+    values.set(key, value);
+  }
+
+  const requiredKeys = Object.keys(BAMBOO_ENGRAVING_FIELD_LABELS).filter((key) => key !== 'bambooEngravingBold');
+  if (requiredKeys.some((key) => !values.has(key))) return { error: 'The hairbrush engraving details are incomplete. Return to the homepage and try again.', answers: [] };
+  const text = values.get('bambooEngravingText') ?? '';
+  const orientation = values.get('bambooEngravingOrientation') ?? '';
+  const placement = values.get('bambooEngravingPlacement') ?? '';
+  const fontFamily = values.get('bambooEngravingFontFamily') ?? '';
+  const fontSize = Number(/^([0-9]{1,3})\s*px$/i.exec(values.get('bambooEngravingFontSize') ?? '')?.[1]);
+  const horizontal = Number(values.get('bambooEngravingHorizontalPosition'));
+  const vertical = Number(values.get('bambooEngravingVerticalPosition'));
+  const bold = values.get('bambooEngravingBold') ?? 'No';
+  if ((text !== '(none)' && text.length > 28)
+    || !['Portrait', 'Landscape'].includes(orientation)
+    || !['Handle (front)', 'Handle', 'Brush head'].includes(placement)
+    || !['Arial', 'Georgia', 'Times New Roman', 'Verdana', 'Courier New'].includes(fontFamily)
+    || !Number.isInteger(fontSize) || fontSize < 20 || fontSize > 600
+    || !Number.isInteger(horizontal) || horizontal < -50 || horizontal > 50
+    || !Number.isInteger(vertical) || vertical < -50 || vertical > 50
+    || !['Yes', 'No'].includes(bold)) {
+    return { error: 'One or more hairbrush engraving options are invalid. Return to the homepage and check your choices.', answers: [] };
+  }
+
+  return {
+    error: null,
+    answers: Object.entries(BAMBOO_ENGRAVING_FIELD_LABELS)
+      .filter(([key]) => values.has(key) || key === 'bambooEngravingBold')
+      .map(([key, label]) => ({ key, label, value: values.get(key) ?? 'No' })),
+  };
+}
+
 function customerProfilePayload(account: CustomerAccountRecord) {
   return {
     provider: account.googleSub ? 'google' as const : 'email' as const,
@@ -1980,10 +2036,15 @@ export function createPublicRouter(store: BackendStore): Router {
           && !(selectedServiceId === 'sintra-board' && ['board thickness', 'holographic finish'].includes(label));
       })
       : [];
+    const bambooEngravingAnswersRaw = selectedServiceId === 'laser-engraving'
+      ? rawOrderAnswers.filter((raw) => raw && typeof raw === 'object' && !Array.isArray(raw)
+        && String((raw as Record<string, unknown>).key ?? '').startsWith('bambooEngraving'))
+      : [];
     const sharedFulfillmentKeys = new Set(['requestFulfillmentMethod', 'requestDeliveryAddress']);
     const serviceOrderAnswersRaw = rawOrderAnswers.filter((raw) => {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return true;
-      return !sharedFulfillmentKeys.has(String((raw as Record<string, unknown>).key ?? ''));
+      const key = String((raw as Record<string, unknown>).key ?? '');
+      return !sharedFulfillmentKeys.has(key) && !key.startsWith('bambooEngraving');
     });
     const submittedOrderValues = new Map(rawOrderAnswers.flatMap((raw) => {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
@@ -2091,6 +2152,11 @@ export function createPublicRouter(store: BackendStore): Router {
       res.status(400).json({ error: configuredAnswers.error });
       return;
     }
+    const bambooEngravingAnswers = validateBambooEngravingAnswers(bambooEngravingAnswersRaw);
+    if (bambooEngravingAnswers.error) {
+      res.status(400).json({ error: bambooEngravingAnswers.error });
+      return;
+    }
     const fulfillmentAnswerKeys = rawOrderAnswers.flatMap((raw) => {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
       const key = String((raw as Record<string, unknown>).key ?? '');
@@ -2123,7 +2189,7 @@ export function createPublicRouter(store: BackendStore): Router {
         fulfillmentAnswers.push({ key: 'requestDeliveryAddress', label: 'Delivery Address', value: deliveryAddress });
       }
     }
-    const savedOrderAnswers = [...configuredAnswers.answers, ...fulfillmentAnswers];
+    const savedOrderAnswers = [...configuredAnswers.answers, ...bambooEngravingAnswers.answers, ...fulfillmentAnswers];
     const submittedOrderAnswers = new Map(configuredAnswers.answers.map((answer) => [answer.key, answer.value]));
     if (selectedServiceId === 'document-printing') {
       const pageCount = Number(submittedOrderAnswers.get('pageCount'));

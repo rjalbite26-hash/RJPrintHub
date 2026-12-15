@@ -23,6 +23,20 @@ function normalizeOrigin(value: string): string | null {
   }
 }
 
+function isTrustedAdminPreviewOrigin(origin: string | null): boolean {
+  if (!origin) return false;
+  try {
+    const url = new URL(origin);
+    return url.protocol === 'https:'
+      && url.origin === origin
+      // Restrict previews to this Vercel project and team. Never allow every
+      // *.vercel.app origin, since previews send credentialed admin requests.
+      && /^rj-print-hub-admin-git-[a-z0-9-]+-[a-z0-9]{6,12}-arji-dev\.vercel\.app$/i.test(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function createApp(customStore?: BackendStore, app: Express = express()): Express {
   const store = customStore ?? createStore();
 
@@ -77,7 +91,7 @@ export function createApp(customStore?: BackendStore, app: Express = express()):
     cors({
       origin(origin, cb) {
         const normalizedOrigin = origin ? normalizeOrigin(origin) : null;
-        if (!origin || (normalizedOrigin && allowedOrigins.has(normalizedOrigin))) {
+        if (!origin || (normalizedOrigin && allowedOrigins.has(normalizedOrigin)) || isTrustedAdminPreviewOrigin(origin)) {
           cb(null, true);
         } else {
           cb(new Error('Origin not permitted by CORS.'));

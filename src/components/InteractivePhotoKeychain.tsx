@@ -814,7 +814,11 @@ function createFlexibleMagneticSheet() {
     // full rectangular plane over the rounded silhouette.
     transparent: true,
     alphaTest: 0.04,
-    side: THREE.DoubleSide,
+    // Treat the printed artwork as a front-face decal. The curved extrusion's
+    // triangulated face can otherwise win the depth test and cover the photo.
+    // Keep the alpha mask so the rounded black body remains visible at edges.
+    side: THREE.FrontSide,
+    depthTest: false,
     depthWrite: false,
   });
   const printSurfaceGeometry = new THREE.PlaneGeometry(

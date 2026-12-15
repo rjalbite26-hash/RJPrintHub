@@ -275,9 +275,6 @@ function createInsertTexture(
         context.filter = `blur(${Math.max(18, Math.round(canvas.height * 0.02))}px)`;
         context.drawImage(image, (canvas.width - coverWidth) / 2, (canvas.height - coverHeight) / 2, coverWidth, coverHeight);
         context.filter = 'none';
-        context.fillStyle = 'rgba(12, 15, 17, 0.12)';
-        context.fillRect(0, 0, canvas.width, canvas.height);
-
         const placement = getContainedArtworkPlacement(
           image.width,
           image.height,
@@ -812,9 +809,13 @@ function createFlexibleMagneticSheet() {
   const printAspectRatio = FLEXIBLE_SHEET_WIDTH / FLEXIBLE_SHEET_HEIGHT;
   const frontMaterial = new THREE.MeshBasicMaterial({
     color: '#111314',
-    transparent: false,
+    // The texture contains an alpha-masked rounded rectangle. Let the curved
+    // black body show through its transparent corners instead of drawing the
+    // full rectangular plane over the rounded silhouette.
+    transparent: true,
+    alphaTest: 0.04,
     side: THREE.DoubleSide,
-    depthWrite: true,
+    depthWrite: false,
   });
   const printSurfaceGeometry = new THREE.PlaneGeometry(
     FLEXIBLE_SHEET_WIDTH,

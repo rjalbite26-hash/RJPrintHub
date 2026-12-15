@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import * as THREE from 'three';
 import type { MugArtworkAdjustment } from './MugArtworkControls';
 import { applyPreviewQuality, createPreviewRenderScheduler, disposePreviewRenderer, getPreviewShadowMapSize, getPreviewTextureAnisotropy, shouldAntialiasPreview, shouldUseStaticPreview, type PreviewRenderScheduler } from './threePreviewPerformance';
+import { getContainedArtworkPlacement } from './artworkPlacement';
 
 export interface KeychainPreviewCaptureRef {
   current: (() => string | undefined) | null;
@@ -237,6 +238,7 @@ function createInsertTexture(
   aspectRatio = 2.5 / 7.5,
   appearance: InsertAppearance = 'smoked-glass',
   cornerRadiusRatio = 0.09,
+  fitMode: 'cover' | 'contain-edge-fill' = 'cover',
 ) {
   return new Promise<THREE.CanvasTexture>((resolve, reject) => {
     const canvas = document.createElement('canvas');
@@ -264,14 +266,38 @@ function createInsertTexture(
       context.beginPath();
       context.roundRect(7, 7, canvas.width - 14, canvas.height - 14, Math.min(canvas.width, canvas.height) * cornerRadiusRatio);
       context.clip();
-      const scale = Math.max(canvas.width / image.width, canvas.height / image.height) * adjustment.zoom;
-      const width = image.width * scale;
-      const height = image.height * scale;
-      const overflowX = Math.max(0, width - canvas.width) / 2;
-      const overflowY = Math.max(0, height - canvas.height) / 2;
-      const x = (canvas.width - width) / 2 + (adjustment.horizontal / 50) * overflowX;
-      const y = (canvas.height - height) / 2 + (adjustment.vertical / 50) * overflowY;
-      context.drawImage(image, x, y, width, height);
+      if (fitMode === 'contain-edge-fill') {
+        // Extend the same photo softly to the edges, then show the complete,
+        // undistorted image above it so portrait and landscape art has no bars.
+        const coverScale = Math.max(canvas.width / image.width, canvas.height / image.height) * 1.08;
+        const coverWidth = image.width * coverScale;
+        const coverHeight = image.height * coverScale;
+        context.filter = `blur(${Math.max(18, Math.round(canvas.height * 0.02))}px)`;
+        context.drawImage(image, (canvas.width - coverWidth) / 2, (canvas.height - coverHeight) / 2, coverWidth, coverHeight);
+        context.filter = 'none';
+        context.fillStyle = 'rgba(12, 15, 17, 0.12)';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+
+        const placement = getContainedArtworkPlacement(
+          image.width,
+          image.height,
+          canvas.width,
+          canvas.height,
+          adjustment.zoom,
+          adjustment.horizontal,
+          adjustment.vertical,
+        );
+        context.drawImage(image, placement.x, placement.y, placement.width, placement.height);
+      } else {
+        const scale = Math.max(canvas.width / image.width, canvas.height / image.height) * adjustment.zoom;
+        const width = image.width * scale;
+        const height = image.height * scale;
+        const overflowX = Math.max(0, width - canvas.width) / 2;
+        const overflowY = Math.max(0, height - canvas.height) / 2;
+        const x = (canvas.width - width) / 2 + (adjustment.horizontal / 50) * overflowX;
+        const y = (canvas.height - height) / 2 + (adjustment.vertical / 50) * overflowY;
+        context.drawImage(image, x, y, width, height);
+      }
       context.restore();
       const texture = new THREE.CanvasTexture(canvas);
       texture.colorSpace = THREE.SRGBColorSpace;
@@ -1022,7 +1048,14 @@ export function InteractivePhotoKeychain({
         : 'smoked-glass';
     const cornerRadiusRatio = modelVariant === 'flexible-sheet' ? FLEXIBLE_SHEET_CORNER_RATIO : 0.09;
 
-    createInsertTexture(artwork, adjustment, aspectRatio, appearance, cornerRadiusRatio)
+    createInsertTexture(
+      artwork,
+      adjustment,
+      aspectRatio,
+      appearance,
+      cornerRadiusRatio,
+      modelVariant === 'flexible-sheet' ? 'contain-edge-fill' : 'cover',
+    )
       .then((texture) => {
         nextTexture = texture;
         const backTexture = makeBacksideTexture(texture);

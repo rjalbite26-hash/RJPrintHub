@@ -10,4 +10,6 @@ export interface BambooHairbrushEngraving {
   horizontal: number;
   vertical: number;
   bold: boolean;
+  flipHorizontal: boolean;
+  flipVertical: boolean;
 }

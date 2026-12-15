@@ -72,11 +72,13 @@ const BAMBOO_ENGRAVING_FIELD_LABELS: Record<string, string> = {
   bambooEngravingBold: 'Bold engraving',
   bambooEngravingHorizontalPosition: 'Engraving left/right position',
   bambooEngravingVerticalPosition: 'Engraving up/down position',
+  bambooEngravingFlipHorizontal: 'Flip engraving horizontally',
+  bambooEngravingFlipVertical: 'Flip engraving vertically',
 };
 
 function validateBambooEngravingAnswers(raw: unknown): { error: string | null; answers: Array<{ key: string; label: string; value: string }> } {
   if (raw === undefined || (Array.isArray(raw) && raw.length === 0)) return { error: null, answers: [] };
-  if (!Array.isArray(raw) || raw.length > 8) return { error: 'Please review the hairbrush engraving details and try again.', answers: [] };
+  if (!Array.isArray(raw) || raw.length > 10) return { error: 'Please review the hairbrush engraving details and try again.', answers: [] };
 
   const values = new Map<string, string>();
   for (const entry of raw) {
@@ -90,7 +92,8 @@ function validateBambooEngravingAnswers(raw: unknown): { error: string | null; a
     values.set(key, value);
   }
 
-  const requiredKeys = Object.keys(BAMBOO_ENGRAVING_FIELD_LABELS).filter((key) => key !== 'bambooEngravingBold');
+  const optionalKeys = new Set(['bambooEngravingBold', 'bambooEngravingFlipHorizontal', 'bambooEngravingFlipVertical']);
+  const requiredKeys = Object.keys(BAMBOO_ENGRAVING_FIELD_LABELS).filter((key) => !optionalKeys.has(key));
   if (requiredKeys.some((key) => !values.has(key))) return { error: 'The hairbrush engraving details are incomplete. Return to the homepage and try again.', answers: [] };
   const text = values.get('bambooEngravingText') ?? '';
   const orientation = values.get('bambooEngravingOrientation') ?? '';
@@ -100,6 +103,8 @@ function validateBambooEngravingAnswers(raw: unknown): { error: string | null; a
   const horizontal = Number(values.get('bambooEngravingHorizontalPosition'));
   const vertical = Number(values.get('bambooEngravingVerticalPosition'));
   const bold = values.get('bambooEngravingBold') ?? 'No';
+  const flipHorizontal = values.get('bambooEngravingFlipHorizontal') ?? 'No';
+  const flipVertical = values.get('bambooEngravingFlipVertical') ?? 'No';
   if ((text !== '(none)' && text.length > 28)
     || !['Portrait', 'Landscape'].includes(orientation)
     || !['Handle (front)', 'Handle', 'Brush head'].includes(placement)
@@ -107,14 +112,16 @@ function validateBambooEngravingAnswers(raw: unknown): { error: string | null; a
     || !Number.isInteger(fontSize) || fontSize < 20 || fontSize > 600
     || !Number.isInteger(horizontal) || horizontal < -50 || horizontal > 50
     || !Number.isInteger(vertical) || vertical < -50 || vertical > 50
-    || !['Yes', 'No'].includes(bold)) {
+    || !['Yes', 'No'].includes(bold)
+    || !['Yes', 'No'].includes(flipHorizontal)
+    || !['Yes', 'No'].includes(flipVertical)) {
     return { error: 'One or more hairbrush engraving options are invalid. Return to the homepage and check your choices.', answers: [] };
   }
 
   return {
     error: null,
     answers: Object.entries(BAMBOO_ENGRAVING_FIELD_LABELS)
-      .filter(([key]) => values.has(key) || key === 'bambooEngravingBold')
+      .filter(([key]) => values.has(key) || optionalKeys.has(key))
       .map(([key, label]) => ({ key, label, value: values.get(key) ?? 'No' })),
   };
 }

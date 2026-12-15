@@ -1,5 +1,5 @@
 import type { KeyboardEvent } from 'react';
-import { X } from 'lucide-react';
+import { RotateCcw, X } from 'lucide-react';
 import { ContainedDropdown } from './ContainedDropdown';
 import type { BambooHairbrushEngraving, BambooHairbrushOrientation, BambooHairbrushPlacement } from './BambooHairbrushTypes';
 
@@ -30,6 +30,10 @@ export function BambooHairbrushEngravingControls({
 }: BambooHairbrushEngravingControlsProps) {
   const updateRange = (key: 'fontSize' | 'horizontal' | 'vertical', value: number) => {
     onEngravingChange({ ...engraving, [key]: value });
+  };
+
+  const resetTextOrientation = () => {
+    onEngravingChange({ ...engraving, orientation: 'portrait', flipHorizontal: false, flipVertical: false });
   };
 
   const setAdjustingFromKey = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -81,7 +85,7 @@ export function BambooHairbrushEngravingControls({
           </label>
 
           <fieldset className="bamboo-hairbrush-engraving-controls__orientation" disabled={!active}>
-            <legend>Text orientation</legend>
+            <legend>Brush and text orientation</legend>
             <div role="group" aria-label="Engraving text orientation">
               {(['portrait', 'landscape'] as const).map((orientation: BambooHairbrushOrientation) => (
                 <button
@@ -95,6 +99,16 @@ export function BambooHairbrushEngravingControls({
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              className="bamboo-hairbrush-engraving-controls__reset-orientation"
+              onClick={resetTextOrientation}
+              disabled={!active || (engraving.orientation === 'portrait' && !engraving.flipHorizontal && !engraving.flipVertical)}
+              aria-label="Reset text orientation and flips"
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+              <span>Reset orientation</span>
+            </button>
           </fieldset>
 
           <div className="bamboo-hairbrush-engraving-controls__select-row">
@@ -138,6 +152,34 @@ export function BambooHairbrushEngravingControls({
               disabled={!active}
             >
               <strong aria-hidden="true">B</strong><span>Bold</span>
+            </button>
+          </div>
+
+          <div className="bamboo-hairbrush-engraving-controls__flip-row" role="group" aria-label="Engraving text flips">
+            <span>Flip text</span>
+            <button
+              type="button"
+              className={`bamboo-hairbrush-engraving-controls__flip${engraving.flipHorizontal ? ' is-active' : ''}`}
+              aria-pressed={engraving.flipHorizontal}
+              onClick={() => onEngravingChange({ ...engraving, flipHorizontal: !engraving.flipHorizontal })}
+              disabled={!active}
+              aria-label="Flip text horizontally"
+              title="Flip text horizontally"
+            >
+              <span aria-hidden="true">↔</span>
+              <span>Horizontal</span>
+            </button>
+            <button
+              type="button"
+              className={`bamboo-hairbrush-engraving-controls__flip${engraving.flipVertical ? ' is-active' : ''}`}
+              aria-pressed={engraving.flipVertical}
+              onClick={() => onEngravingChange({ ...engraving, flipVertical: !engraving.flipVertical })}
+              disabled={!active}
+              aria-label="Flip text vertically"
+              title="Flip text vertically"
+            >
+              <span aria-hidden="true">↕</span>
+              <span>Vertical</span>
             </button>
           </div>
 

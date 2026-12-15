@@ -190,10 +190,15 @@ function createEngravingTexture(engraving: BambooHairbrushEngraving) {
     const visualTextHeight = landscape ? widestLine : textBlockHeight;
     const maxHorizontalOffset = Math.max(0, (canvas.width - visualTextWidth) / 2) * 0.82;
     const maxVerticalOffset = Math.max(0, (canvas.height - visualTextHeight) / 2) * 0.82;
-    const centerX = canvas.width / 2 + (engraving.horizontal / 50) * maxHorizontalOffset;
-    const centerY = canvas.height / 2 + (engraving.vertical / 50) * maxVerticalOffset;
+    // Keep the position sliders aligned with the customer's view when the
+    // whole brush turns into landscape orientation.
+    const centerX = canvas.width / 2 + (landscape ? -engraving.vertical : engraving.horizontal) / 50 * maxHorizontalOffset;
+    const centerY = canvas.height / 2 + (landscape ? engraving.horizontal : engraving.vertical) / 50 * maxVerticalOffset;
     context.translate(centerX, centerY);
-    if (landscape) context.rotate(Math.PI / 2);
+    // Counter-rotate the lettering against the brush's full screen-plane roll
+    // so it stays upright in both modes while remaining on the face.
+    context.rotate(-(INITIAL_ROLL + (landscape ? Math.PI / 2 : 0)));
+    context.scale(engraving.flipHorizontal ? -1 : 1, engraving.flipVertical ? -1 : 1);
     const firstLineY = -((lines.length - 1) * lineHeight) / 2;
     lines.forEach((line, index) => {
       context.fillText(line, 0, firstLineY + index * lineHeight, maxWidth);
@@ -368,7 +373,7 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, p
   const engravingMaterialsRef = useRef<EngravingMaterials | null>(null);
   const engravingMeshesRef = useRef<EngravingMeshes | null>(null);
   const hasInitializedEngravingTextureRef = useRef(false);
-  const targetRef = useRef({ ...INITIAL_ROTATION });
+  const targetRef = useRef({ ...INITIAL_ROTATION, z: INITIAL_ROLL });
   const invalidatePreviewRef = useRef<(() => void) | null>(null);
   const dragRef = useRef<BrushDrag | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -378,6 +383,11 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, p
     targetRef.current.x = INITIAL_ROTATION.x;
     invalidatePreviewRef.current?.();
   }, [engraving.placement]);
+
+  useEffect(() => {
+    targetRef.current.z = INITIAL_ROLL + (engraving.orientation === 'landscape' ? Math.PI / 2 : 0);
+    invalidatePreviewRef.current?.();
+  }, [engraving.orientation]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -418,7 +428,7 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, p
     const displayScale = 1.9 / modelHeight;
     model.group.scale.setScalar(displayScale);
     model.group.position.y = -0.18 - BRUSH_CENTER_Y * displayScale;
-    model.group.rotation.set(targetRef.current.x, targetRef.current.y, INITIAL_ROLL);
+    model.group.rotation.set(targetRef.current.x, targetRef.current.y, targetRef.current.z);
     engravingMaterialsRef.current = model.engravingMaterials;
     engravingMeshesRef.current = model.engravingMeshes;
     scene.add(model.group);
@@ -482,13 +492,16 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, p
     scheduler = createPreviewRenderScheduler(stage, () => {
       const deltaX = targetRef.current.x - model.group.rotation.x;
       const deltaY = targetRef.current.y - model.group.rotation.y;
+      const deltaZ = targetRef.current.z - model.group.rotation.z;
       model.group.rotation.x += deltaX * 0.18;
       model.group.rotation.y += deltaY * 0.18;
+      model.group.rotation.z += deltaZ * 0.18;
       if (Math.abs(deltaX) < 0.001) model.group.rotation.x = targetRef.current.x;
       if (Math.abs(deltaY) < 0.001) model.group.rotation.y = targetRef.current.y;
+      if (Math.abs(deltaZ) < 0.001) model.group.rotation.z = targetRef.current.z;
       renderer.render(scene, camera);
       stage.dataset.webgl = 'ready';
-      return Math.abs(deltaX) >= 0.001 || Math.abs(deltaY) >= 0.001;
+      return Math.abs(deltaX) >= 0.001 || Math.abs(deltaY) >= 0.001 || Math.abs(deltaZ) >= 0.001;
     });
     invalidatePreviewRef.current = scheduler.invalidate;
     scheduler.invalidate();
@@ -600,6 +613,7 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, p
           targetRef.current = {
             x: INITIAL_ROTATION.x,
             y: engraving.placement === 'front-handle' ? INITIAL_ROTATION.y : Math.PI + INITIAL_ROTATION.y,
+            z: INITIAL_ROLL + (engraving.orientation === 'landscape' ? Math.PI / 2 : 0),
           };
         }
         else return;
@@ -607,7 +621,7 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, p
         invalidatePreviewRef.current?.();
       }}
       role="group"
-      aria-label="Interactive 3D bamboo hairbrush preview. Drag to rotate and inspect the bristled front and engraved wood back; use arrow keys to rotate."
+      aria-label={`Interactive 3D bamboo hairbrush preview in ${engraving.orientation} orientation. Drag to rotate and inspect the bristled front and engraved wood back; use arrow keys to rotate.`}
       aria-disabled={!active}
       tabIndex={active ? 0 : -1}
     >

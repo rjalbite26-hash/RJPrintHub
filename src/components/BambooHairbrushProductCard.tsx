@@ -30,6 +30,8 @@ const INITIAL_ENGRAVING: BambooHairbrushEngraving = {
   horizontal: 0,
   vertical: 0,
   bold: false,
+  flipHorizontal: false,
+  flipVertical: false,
 };
 
 const PLACEMENT_LABELS: Record<BambooHairbrushPlacement, string> = {
@@ -69,6 +71,8 @@ export function BambooHairbrushProductCard({
       { key: 'bambooEngravingBold', label: 'Bold engraving', value: engraving.bold ? 'Yes' : 'No' },
       { key: 'bambooEngravingHorizontalPosition', label: 'Engraving left/right position', value: String(engraving.horizontal) },
       { key: 'bambooEngravingVerticalPosition', label: 'Engraving up/down position', value: String(engraving.vertical) },
+      { key: 'bambooEngravingFlipHorizontal', label: 'Flip engraving horizontally', value: engraving.flipHorizontal ? 'Yes' : 'No' },
+      { key: 'bambooEngravingFlipVertical', label: 'Flip engraving vertically', value: engraving.flipVertical ? 'Yes' : 'No' },
     ];
     onRequest({
       text: `Custom bamboo hairbrush — ₱150 each\nPersonalized laser engraving · Made to make it yours.\n${orderFieldAnswers.map((answer) => `${answer.label}: ${answer.value}`).join('\n')}.`,

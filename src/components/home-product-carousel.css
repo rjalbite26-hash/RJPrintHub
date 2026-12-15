@@ -1004,6 +1004,7 @@
 }
 
 .bamboo-hairbrush-product-card__actions {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
@@ -1059,6 +1060,13 @@
   border-radius: 10px;
   background: rgb(255 255 255 / 86%);
   padding: 10px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.bamboo-hairbrush-engraving-controls__panel::-webkit-scrollbar {
+  display: none;
 }
 
 .bamboo-hairbrush-engraving-controls__panel-heading {
@@ -1143,6 +1151,28 @@
 .bamboo-hairbrush-engraving-controls__range input:focus-visible {
   outline: 3px solid #38bdf8;
   outline-offset: 2px;
+}
+
+@media (min-width: 521px) {
+  .bamboo-hairbrush-product-card.is-customizing .bamboo-hairbrush-product-card__details {
+    height: 70%;
+    overflow: visible;
+  }
+
+  .bamboo-hairbrush-product-card.is-customizing .bamboo-hairbrush-engraving-controls__panel {
+    position: absolute;
+    z-index: 5;
+    top: auto;
+    right: 18px;
+    bottom: -9px;
+    left: 18px;
+    max-height: min(40vh, 57%);
+    margin-top: 0;
+  }
+
+  .bamboo-hairbrush-product-card.is-customizing .bamboo-hairbrush-product-card__actions {
+    position: static;
+  }
 }
 
 .interactive-bamboo-brush {

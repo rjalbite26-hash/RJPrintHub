@@ -67,7 +67,7 @@ export function BambooHairbrushProductCard({
   };
 
   return (
-    <article className="keychain-product-card bamboo-hairbrush-product-card" aria-label="Custom bamboo hairbrush product card">
+    <article className={`keychain-product-card bamboo-hairbrush-product-card${customizationOpen ? ' is-customizing' : ''}`} aria-label="Custom bamboo hairbrush product card">
       <div className="keychain-product-card__preview-wrap bamboo-hairbrush-product-card__preview-wrap">
         {previewStatus === 'ready' ? (
           <Suspense fallback={<ThreePreviewPlaceholder loading imageSrc="/products/laser-engraving-hair-brush.jpg" fallbackOnlyOnError />}>

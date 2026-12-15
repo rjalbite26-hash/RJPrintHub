@@ -2,6 +2,31 @@ import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { PublicLayout } from './components/PublicLayout';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
+import { useAppStore } from './context/AppStoreContext';
+import { useNavigate } from 'react-router-dom';
+
+function CustomerAccountRestrictionNotice() {
+  const { customerAccountRestriction, closeCustomerAccountRestriction } = useAppStore();
+  const navigate = useNavigate();
+  if (!customerAccountRestriction) return null;
+  const banned = customerAccountRestriction === 'banned';
+  return (
+    <div className="fixed inset-0 z-[200] grid place-items-center bg-black/55 p-4" role="presentation">
+      <section role="alertdialog" aria-modal="true" aria-labelledby="customer-restriction-title" aria-describedby="customer-restriction-description" className="w-full max-w-md rounded-2xl border border-[#DCE8ED] bg-white p-6 shadow-2xl">
+        <h2 id="customer-restriction-title" className="text-xl font-bold text-[#151515]">{banned ? 'Account Suspended' : 'Account Removed'}</h2>
+        <p id="customer-restriction-description" className="mt-3 text-sm leading-6 text-[#536F79]">
+          {banned
+            ? 'Your account has been banned by the RJ Print HUB administrator. Please contact the shop for further assistance.'
+            : 'Your account has been removed by the RJ Print HUB administrator. You no longer have access to this account.'}
+        </p>
+        <div className="mt-6 flex flex-wrap justify-end gap-2">
+          {banned && <button type="button" onClick={() => { closeCustomerAccountRestriction(); navigate('/contact'); }} className="min-h-11 rounded-xl border border-[#DCE8ED] px-4 text-sm font-semibold text-[#536F79] hover:bg-[#F5FAFC]">Contact Support</button>}
+          <button type="button" onClick={() => { closeCustomerAccountRestriction(); navigate('/', { replace: true }); }} className="min-h-11 rounded-xl bg-[#0799bf] px-4 text-sm font-semibold text-white hover:bg-[#087fa1]">{banned ? 'Back to Homepage' : 'Back to Homepage'}</button>
+        </div>
+      </section>
+    </div>
+  );
+}
 
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage').then((module) => ({ default: module.NotFoundPage })));
 const AboutPage = lazy(() => import('./pages/public/AboutPage').then((module) => ({ default: module.AboutPage })));
@@ -51,6 +76,7 @@ function loadRoute(element: ReactNode) {
 
 export function AppRoutes() {
   return (
+    <>
     <Routes>
       <Route element={<PublicLayout />}>
         <Route path="/" element={loadRoute(<HomePage />)} />
@@ -74,5 +100,7 @@ export function AppRoutes() {
       <Route path="/admin/*" element={<Navigate to="/" replace />} />
       <Route path="*" element={loadRoute(<NotFoundPage />)} />
     </Routes>
+    <CustomerAccountRestrictionNotice />
+    </>
   );
 }

@@ -68,7 +68,7 @@ declare global {
 
 export function CustomerLoginPage() {
   const { t } = useLanguage();
-  const { services, customerSession, signInCustomerWithGoogle, signInCustomerWithEmail, signOutCustomer } = useAppStore();
+  const { services, customerSession, signInCustomerWithGoogle, signInCustomerWithEmail, signOutCustomer, showCustomerAccountRestriction } = useAppStore();
   const navigate = useNavigate();
   const location = useLocation();
   const [authMode, setAuthMode] = useState<CustomerAuthMode>(() =>
@@ -284,8 +284,12 @@ export function CustomerLoginPage() {
         emailSent?: boolean;
         message?: string;
         error?: string;
+        code?: string;
       };
       if (!apiRes.ok || !data.customer) {
+        if (data.code === 'ACCOUNT_BANNED' || data.code === 'ACCOUNT_REMOVED') {
+          showCustomerAccountRestriction(data.code === 'ACCOUNT_BANNED' ? 'banned' : 'removed');
+        }
         throw new Error(data.error || (isSignUp ? 'Unable to create your account.' : 'Unable to log in.'));
       }
       if (data.verificationRequired) {
@@ -432,8 +436,12 @@ export function CustomerLoginPage() {
           const data = (await apiRes.json()) as {
             customer?: CustomerAuthAccount;
             error?: string;
+            code?: string;
           };
           if (!apiRes.ok || !data.customer) {
+            if (data.code === 'ACCOUNT_BANNED' || data.code === 'ACCOUNT_REMOVED') {
+              showCustomerAccountRestriction(data.code === 'ACCOUNT_BANNED' ? 'banned' : 'removed');
+            }
             throw new Error(data.error || 'Google authentication failed.');
           }
           signInCustomerWithGoogle(

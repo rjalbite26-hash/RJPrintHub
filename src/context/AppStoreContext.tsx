@@ -39,6 +39,9 @@ interface AppStoreContextValue {
   session: AdminSession | null;
   customerSession: CustomerSession | null;
   customerProfileStatus: 'loading' | 'loaded' | 'error';
+  customerAccountRestriction: 'banned' | 'removed' | null;
+  showCustomerAccountRestriction: (restriction: 'banned' | 'removed') => void;
+  closeCustomerAccountRestriction: () => void;
   customerLoginVersion: number;
   isAuthenticated: boolean;
   signInPromptOpen: boolean;
@@ -119,6 +122,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [customerProfileStatus, setCustomerProfileStatus] = useState<'loading' | 'loaded' | 'error'>(() =>
     !IS_JSDOM_ENV && localCustomerPrefsService.getCustomerSession() ? 'loading' : 'loaded',
   );
+  const [customerAccountRestriction, setCustomerAccountRestriction] = useState<'banned' | 'removed' | null>(null);
   const [customerLoginVersion, setCustomerLoginVersion] = useState(0);
   const [favoriteServiceIds, setFavoriteServiceIds] = useState<string[]>(() =>
     localCustomerPrefsService.getFavorites(),
@@ -221,6 +225,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       });
       const current = customerSessionRef.current;
       if (!response.ok) {
+        const errorData = await response.clone().json().catch(() => null) as { code?: string } | null;
+        if (errorData?.code === 'ACCOUNT_BANNED' || errorData?.code === 'ACCOUNT_REMOVED') {
+          setCustomerAccountRestriction(errorData.code === 'ACCOUNT_BANNED' ? 'banned' : 'removed');
+          localCustomerPrefsService.signOutCustomer();
+          setCustomerSession(null);
+          setActiveChatInquiryIdState(null);
+          setCustomerProfileStatus('loaded');
+          return;
+        }
         if (current && (response.status === 401 || response.status === 403)) {
           localCustomerPrefsService.signOutCustomer();
           setCustomerSession(null);
@@ -1032,6 +1045,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     }
     localCustomerPrefsService.signOutCustomer();
     setCustomerSession(null);
+    setCustomerAccountRestriction(null);
     setCustomerProfileStatus('loaded');
     if (!session) {
       setActiveChatInquiryId(null);
@@ -1039,6 +1053,20 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       setPendingChatDraft(null);
     }
   }, [session, setActiveChatInquiryId]);
+
+  const showCustomerAccountRestriction = useCallback((restriction: 'banned' | 'removed') => {
+    localCustomerPrefsService.signOutCustomer();
+    setCustomerSession(null);
+    setActiveChatInquiryIdState(null);
+    setCustomerAccountRestriction(restriction);
+    setCustomerProfileStatus('loaded');
+    if (!session) {
+      setIsChatOpen(false);
+      setPendingChatDraft(null);
+    }
+  }, [session]);
+
+  const closeCustomerAccountRestriction = useCallback(() => setCustomerAccountRestriction(null), []);
 
   const saveCustomerAddress = useCallback(async (address: CustomerAddress): Promise<CustomerAddress> => {
     if (!customerSession) throw new Error('Sign in to save an address.');
@@ -1092,6 +1120,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       session,
       customerSession,
       customerProfileStatus,
+      customerAccountRestriction,
+      showCustomerAccountRestriction,
+      closeCustomerAccountRestriction,
       customerLoginVersion,
       isAuthenticated,
       signInPromptOpen,
@@ -1148,6 +1179,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       session,
       customerSession,
       customerProfileStatus,
+      customerAccountRestriction,
+      showCustomerAccountRestriction,
+      closeCustomerAccountRestriction,
       customerLoginVersion,
       isAuthenticated,
       signInPromptOpen,

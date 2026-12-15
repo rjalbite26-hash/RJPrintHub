@@ -257,7 +257,7 @@ export function DashboardPage() {
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="text-[19px] font-bold tracking-tight text-[#151515]">Recent Transactions</h2>
-            <p className="mt-1 text-sm text-[#667982]">Latest online, walk-in, and historical orders</p>
+            <p className="mt-1 text-sm text-[#667982]">Latest online, walk-in, and legacy orders</p>
           </div>
           <Link to="/clients" className="shrink-0 text-sm font-semibold text-[#087fa1] hover:underline">Customer records <span aria-hidden="true">↗</span></Link>
         </div>
@@ -269,7 +269,7 @@ export function DashboardPage() {
               <li key={order.id} className="flex flex-wrap items-center justify-between gap-3 py-3.5">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold text-[#151515]">{order.customerName} <span className="font-normal text-[#667982]">· {order.referenceCode}</span></p>
-                  <p className="mt-1 truncate text-sm text-[#667982]">{order.orderItem} · {order.quantity} {order.quantity === 1 ? 'item' : 'items'} · {order.source === 'walk-in' ? 'Walk-in' : order.source === 'historical' || order.source === 'legacy' ? 'Historical' : 'Online'}</p>
+                  <p className="mt-1 truncate text-sm text-[#667982]">{order.orderItem} · {order.quantity} {order.quantity === 1 ? 'item' : 'items'} · {order.source === 'walk-in' ? 'Walk-in' : order.source === 'legacy' ? 'Legacy' : order.source === 'historical' ? 'Historical' : 'Online'}</p>
                 </div>
                 <div className="flex shrink-0 items-center gap-3">
                   <span className="text-sm font-semibold tabular-nums text-[#151515]">{order.totalAmount === null ? '—' : formatPhpAmount(order.totalAmount)}</span>

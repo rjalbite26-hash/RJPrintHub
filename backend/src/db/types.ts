@@ -3,6 +3,7 @@ export type InquiryStatus = 'Pending' | 'Answered' | 'Completed' | 'Cancelled';
 export type ClientOrderStatus = 'Pending' | 'Done' | 'Cancelled';
 export type WalkInPaymentStatus = 'Paid' | 'Unpaid' | 'Partially Paid';
 export type WalkInCompletionStatus = 'Pending' | 'In Progress' | 'Completed';
+export type WalkInRecordCompletionStatus = WalkInCompletionStatus | 'Cancelled';
 export type AuthStage = 'password_ok' | 'pin_ok' | 'mfa_verified';
 export type CustomerAccountStatus = 'active' | 'banned';
 
@@ -187,13 +188,14 @@ export interface WalkInOrderRecord {
   productService: string;
   quantity: number;
   totalAmount: number;
-  paymentStatus: WalkInPaymentStatus;
+  paymentStatus: WalkInPaymentStatus | null;
   orderDate: string;
-  completionStatus: WalkInCompletionStatus;
+  completionStatus: WalkInRecordCompletionStatus;
   statusUpdatedAt: string;
   completedAt: string | null;
   idempotencyKey: string;
-  createdByAdminId: string;
+  createdByAdminId: string | null;
+  sourceHistoricalLogId?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -205,6 +207,7 @@ export type OrderTransactionStatus = 'Pending' | 'In Progress' | 'Completed' | '
 export interface OrderTransactionRecord {
   id: string;
   source: OrderTransactionSource;
+  sourceHistoricalLogId?: string | null;
   customerId: string | null;
   customerKey?: string;
   customerName: string;
@@ -237,6 +240,12 @@ export interface HistoricalOrderRecord {
   status: OrderTransactionStatus;
   paymentStatus: WalkInPaymentStatus | null;
   paidAmount: number | null;
+  recordSource?: 'historical' | 'walk-in';
+  walkInId?: string | null;
+  contactNumber?: string;
+  statusUpdatedAt?: string;
+  completedAt?: string | null;
+  updatedAt?: string;
   createdAt: string;
 }
 

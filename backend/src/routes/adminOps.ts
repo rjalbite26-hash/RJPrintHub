@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
-import type { BackendStore, BlogPostOverrideRecord, ClientOrderStatus, CustomerRecord, InquiryStatus, OrderTransactionRecord, ServiceOrderFieldRecord, ServiceRecord, ShopHourDayRecord, WalkInCompletionStatus, WalkInPaymentStatus } from '../db/types.js';
+import type { BackendStore, BlogPostOverrideRecord, ClientOrderStatus, CustomerRecord, InquiryStatus, OrderTransactionRecord, ServiceOrderFieldRecord, ServiceRecord, ShopHourDayRecord, WalkInCompletionStatus, WalkInPaymentStatus, WalkInRecordCompletionStatus } from '../db/types.js';
 import { logServerDiagnostic, logServerWarningDiagnostic, requestIdFor } from '../utils/diagnostics.js';
 import {
   getClientIp,
@@ -19,6 +19,7 @@ const VALID_STATUSES = new Set<InquiryStatus>(['Pending', 'Answered', 'Completed
 const VALID_ORDER_STATUSES = new Set<ClientOrderStatus>(['Pending', 'Done', 'Cancelled']);
 const VALID_WALK_IN_PAYMENT_STATUSES = new Set<WalkInPaymentStatus>(['Paid', 'Unpaid', 'Partially Paid']);
 const VALID_WALK_IN_COMPLETION_STATUSES = new Set<WalkInCompletionStatus>(['Pending', 'In Progress', 'Completed']);
+const VALID_WALK_IN_EDIT_COMPLETION_STATUSES = new Set<WalkInRecordCompletionStatus>(['Pending', 'In Progress', 'Completed', 'Cancelled']);
 const VALID_SERVICE_CATEGORIES = new Set(['print-paper', 'keepsakes-gifts', 'engraving-signage', 'physical-services']);
 const VALID_SERVICE_ACCENTS = new Set(['cyan', 'magenta', 'yellow']);
 const VALID_ORDER_FIELD_KINDS = new Set(['select', 'text', 'number', 'checkbox', 'date', 'textarea', 'artwork']);
@@ -1860,9 +1861,11 @@ export function createAdminOpsRouter(store: BackendStore): Router {
       productService: body.productService === undefined ? existing.productService : cleanText(body.productService),
       quantity: body.quantity === undefined ? existing.quantity : Number(body.quantity),
       totalAmount: body.totalAmount === undefined ? existing.totalAmount : Number(body.totalAmount),
-      paymentStatus: (body.paymentStatus === undefined ? existing.paymentStatus : cleanText(body.paymentStatus)) as WalkInPaymentStatus,
+      paymentStatus: body.paymentStatus === undefined
+        ? existing.paymentStatus
+        : cleanText(body.paymentStatus) === 'Unknown' ? null : cleanText(body.paymentStatus) as WalkInPaymentStatus,
       orderDate: body.orderDate === undefined ? existing.orderDate : cleanText(body.orderDate),
-      completionStatus: (body.completionStatus === undefined ? existing.completionStatus : cleanText(body.completionStatus)) as WalkInCompletionStatus,
+      completionStatus: (body.completionStatus === undefined ? existing.completionStatus : cleanText(body.completionStatus)) as WalkInRecordCompletionStatus,
     };
     if (merged.productService !== existing.productService) {
       const activeServiceNames = new Set((await store.getServices()).filter((service) => service.isActive && !service.isDeleted).map((service) => service.serviceName));
@@ -1875,7 +1878,7 @@ export function createAdminOpsRouter(store: BackendStore): Router {
       res.status(400).json({ error: 'Enter a valid customer name (2–100 characters).' });
       return;
     }
-    if (merged.contactNumber.length < 5 || merged.contactNumber.length > 40 || !/^[+\d()\s.-]+$/.test(merged.contactNumber) || merged.contactNumber.replace(/\D/g, '').length < 5) {
+    if ((!existing.sourceHistoricalLogId || merged.contactNumber) && (merged.contactNumber.length < 5 || merged.contactNumber.length > 40 || !/^[+\d()\s.-]+$/.test(merged.contactNumber) || merged.contactNumber.replace(/\D/g, '').length < 5)) {
       res.status(400).json({ error: 'Enter a valid contact number.' });
       return;
     }
@@ -1891,7 +1894,11 @@ export function createAdminOpsRouter(store: BackendStore): Router {
       res.status(400).json({ error: 'Enter a valid total amount.' });
       return;
     }
-    if (!VALID_WALK_IN_PAYMENT_STATUSES.has(merged.paymentStatus) || !VALID_WALK_IN_COMPLETION_STATUSES.has(merged.completionStatus) || !isDateOnly(merged.orderDate)) {
+    if ((merged.paymentStatus !== null && !VALID_WALK_IN_PAYMENT_STATUSES.has(merged.paymentStatus))
+      || (merged.paymentStatus === null && !existing.sourceHistoricalLogId)
+      || !VALID_WALK_IN_EDIT_COMPLETION_STATUSES.has(merged.completionStatus)
+      || (merged.completionStatus === 'Cancelled' && !existing.sourceHistoricalLogId)
+      || !isDateOnly(merged.orderDate)) {
       res.status(400).json({ error: 'Choose valid payment, completion, and order date values.' });
       return;
     }

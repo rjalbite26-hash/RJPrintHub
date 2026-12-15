@@ -1955,25 +1955,29 @@ export class LocalFileStore implements BackendStore {
       completedAt: order.completedAt,
       createdAt: order.createdAt,
     }));
-    const historical: OrderTransactionRecord[] = (this.data.historicalOrders ?? []).map((order) => ({
-      id: `historical:${order.id}`,
-      source: 'historical',
-      customerId: null,
-      customerKey: `historical:${order.customerKey}`,
-      customerName: order.customerName,
-      contactInfo: '',
-      referenceCode: order.referenceCode,
-      orderItem: order.orderItem,
-      quantity: order.quantity,
-      totalAmount: order.totalAmount,
-      paymentStatus: order.paymentStatus,
-      paidAmount: order.paidAmount,
-      status: order.status,
-      orderDate: order.orderDate,
-      statusUpdatedAt: order.createdAt,
-      completedAt: order.status === 'Completed' ? order.orderDate : null,
-      createdAt: order.createdAt,
-    }));
+    const historical: OrderTransactionRecord[] = (this.data.historicalOrders ?? []).map((order) => {
+      const converted = order.recordSource === 'walk-in' && Boolean(order.walkInId);
+      return {
+        id: converted ? `walk-in:historical:${order.id}:${order.walkInId}` : `historical:${order.id}`,
+        source: converted ? 'walk-in' : 'historical',
+        ...(converted ? { sourceHistoricalLogId: order.id } : {}),
+        customerId: null,
+        customerKey: `historical:${order.customerKey}`,
+        customerName: order.customerName,
+        contactInfo: order.contactNumber ?? '',
+        referenceCode: order.referenceCode,
+        orderItem: order.orderItem,
+        quantity: order.quantity,
+        totalAmount: order.totalAmount,
+        paymentStatus: order.paymentStatus,
+        paidAmount: order.paidAmount,
+        status: order.status,
+        orderDate: order.orderDate,
+        statusUpdatedAt: order.statusUpdatedAt ?? order.createdAt,
+        completedAt: order.completedAt ?? (order.status === 'Completed' ? order.orderDate : null),
+        createdAt: order.createdAt,
+      };
+    });
     return [...online, ...legacyClients, ...walkIns, ...historical]
       .sort((first, second) => second.orderDate.localeCompare(first.orderDate) || second.createdAt.localeCompare(first.createdAt));
   }
@@ -1986,7 +1990,7 @@ export class LocalFileStore implements BackendStore {
       return deleted ? order : null;
     }
     if (order.source === 'walk-in') {
-      const deleted = await this.deleteWalkInOrder(id.slice('walk-in:'.length));
+      const deleted = await this.deleteWalkInOrder(walkInOrderIdFromTransactionId(id));
       return deleted ? order : null;
     }
     if (order.source === 'historical') {
@@ -2018,7 +2022,28 @@ export class LocalFileStore implements BackendStore {
 
   async listWalkInOrders(input: { search?: string; page?: number; pageSize?: number } = {}) {
     const q = input.search?.trim().toLowerCase() ?? '';
-    const matches = this.data.walkInOrders
+    const convertedHistory: WalkInOrderRecord[] = (this.data.historicalOrders ?? [])
+      .filter((order) => order.recordSource === 'walk-in' && Boolean(order.walkInId))
+      .map((order) => ({
+        id: order.walkInId!,
+        referenceCode: order.referenceCode,
+        customerName: order.customerName,
+        contactNumber: order.contactNumber ?? '',
+        productService: order.orderItem,
+        quantity: order.quantity,
+        totalAmount: order.totalAmount,
+        paymentStatus: order.paymentStatus,
+        orderDate: order.orderDate,
+        completionStatus: order.status,
+        statusUpdatedAt: order.statusUpdatedAt ?? order.orderDate,
+        completedAt: order.completedAt ?? (order.status === 'Completed' ? order.orderDate : null),
+        idempotencyKey: order.walkInId!,
+        createdByAdminId: null,
+        sourceHistoricalLogId: order.id,
+        createdAt: order.createdAt,
+        updatedAt: order.updatedAt ?? order.createdAt,
+      }));
+    const matches = [...this.data.walkInOrders, ...convertedHistory]
       .filter((order) => !q || [order.referenceCode, order.customerName, order.contactNumber, order.productService]
         .some((value) => value.toLowerCase().includes(q)))
       .sort((first, second) => second.orderDate.localeCompare(first.orderDate) || second.createdAt.localeCompare(first.createdAt));
@@ -2029,7 +2054,29 @@ export class LocalFileStore implements BackendStore {
   }
 
   async getWalkInOrderById(id: string): Promise<WalkInOrderRecord | null> {
-    return this.data.walkInOrders.find((order) => order.id === id) ?? null;
+    const regular = this.data.walkInOrders.find((order) => order.id === id);
+    if (regular) return regular;
+    const historical = (this.data.historicalOrders ?? []).find((order) => order.recordSource === 'walk-in' && order.walkInId === id);
+    if (!historical) return null;
+    return {
+      id,
+      referenceCode: historical.referenceCode,
+      customerName: historical.customerName,
+      contactNumber: historical.contactNumber ?? '',
+      productService: historical.orderItem,
+      quantity: historical.quantity,
+      totalAmount: historical.totalAmount,
+      paymentStatus: historical.paymentStatus,
+      orderDate: historical.orderDate,
+      completionStatus: historical.status,
+      statusUpdatedAt: historical.statusUpdatedAt ?? historical.orderDate,
+      completedAt: historical.completedAt ?? (historical.status === 'Completed' ? historical.orderDate : null),
+      idempotencyKey: id,
+      createdByAdminId: null,
+      sourceHistoricalLogId: historical.id,
+      createdAt: historical.createdAt,
+      updatedAt: historical.updatedAt ?? historical.createdAt,
+    };
   }
 
   async createWalkInOrder(input: Omit<WalkInOrderRecord, 'id' | 'referenceCode' | 'createdAt' | 'updatedAt' | 'statusUpdatedAt' | 'completedAt'>): Promise<WalkInOrderRecord> {
@@ -2058,7 +2105,26 @@ export class LocalFileStore implements BackendStore {
     input: Partial<Pick<WalkInOrderRecord, 'customerName' | 'contactNumber' | 'productService' | 'quantity' | 'totalAmount' | 'paymentStatus' | 'orderDate' | 'completionStatus'>>,
   ): Promise<WalkInOrderRecord | null> {
     const index = this.data.walkInOrders.findIndex((order) => order.id === id);
-    if (index < 0) return null;
+    if (index < 0) {
+      const historical = (this.data.historicalOrders ?? []).find((order) => order.recordSource === 'walk-in' && order.walkInId === id);
+      if (!historical) return null;
+      const completionChanged = input.completionStatus !== undefined && input.completionStatus !== historical.status;
+      const now = new Date().toISOString();
+      Object.assign(historical, {
+        ...(input.customerName !== undefined ? { customerName: input.customerName.trim() } : {}),
+        ...(input.contactNumber !== undefined ? { contactNumber: input.contactNumber.trim() } : {}),
+        ...(input.productService !== undefined ? { orderItem: input.productService.trim() } : {}),
+        ...(input.quantity !== undefined ? { quantity: input.quantity } : {}),
+        ...(input.totalAmount !== undefined ? { totalAmount: input.totalAmount } : {}),
+        ...(input.paymentStatus !== undefined ? { paymentStatus: input.paymentStatus } : {}),
+        ...(input.orderDate !== undefined ? { orderDate: input.orderDate } : {}),
+        ...(input.completionStatus !== undefined ? { status: input.completionStatus } : {}),
+        ...(completionChanged ? { statusUpdatedAt: now, completedAt: input.completionStatus === 'Completed' ? now : null } : {}),
+        updatedAt: now,
+      });
+      this.persist();
+      return this.getWalkInOrderById(id);
+    }
     const existing = this.data.walkInOrders[index]!;
     const completionChanged = input.completionStatus !== undefined && input.completionStatus !== existing.completionStatus;
     const now = new Date().toISOString();
@@ -2082,7 +2148,12 @@ export class LocalFileStore implements BackendStore {
   async deleteWalkInOrder(id: string): Promise<boolean> {
     const previousCount = this.data.walkInOrders.length;
     this.data.walkInOrders = this.data.walkInOrders.filter((order) => order.id !== id);
-    if (this.data.walkInOrders.length === previousCount) return false;
+    if (this.data.walkInOrders.length === previousCount) {
+      const histories = this.data.historicalOrders ?? [];
+      const previousHistoryCount = histories.length;
+      this.data.historicalOrders = histories.filter((order) => !(order.recordSource === 'walk-in' && order.walkInId === id));
+      if (this.data.historicalOrders.length === previousHistoryCount) return false;
+    }
     this.persist();
     return true;
   }
@@ -2667,22 +2738,60 @@ function mapWalkInOrderRow(row: Record<string, unknown>): WalkInOrderRecord {
     statusUpdatedAt: String(row.status_updated_at ?? row.updated_at),
     completedAt: (row.completed_at as string | null) ?? null,
     idempotencyKey: String(row.idempotency_key),
-    createdByAdminId: String(row.created_by_admin_id),
+    createdByAdminId: typeof row.created_by_admin_id === 'string' ? row.created_by_admin_id : null,
+    sourceHistoricalLogId: typeof row.source_historical_log_id === 'string' ? row.source_historical_log_id : null,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
 }
 
-function mapOrderTransactionRow(row: Record<string, unknown>): OrderTransactionRecord {
-  const source = String(row.source) as OrderTransactionRecord['source'];
+function mapHistoricalWalkInRow(row: Record<string, unknown>): WalkInOrderRecord {
+  const id = String(row.walk_in_id);
+  const orderDate = String(row.order_date);
+  const status = String(row.order_status) as WalkInOrderRecord['completionStatus'];
+  return {
+    id,
+    referenceCode: String(row.reference_code),
+    customerName: String(row.customer_name),
+    contactNumber: String(row.contact_number ?? ''),
+    productService: String(row.order_item),
+    quantity: typeof row.quantity === 'number' ? row.quantity : Number(row.quantity ?? 1),
+    totalAmount: typeof row.total_amount === 'number' ? row.total_amount : Number(row.total_amount ?? 0),
+    paymentStatus: (row.payment_status as WalkInOrderRecord['paymentStatus']) ?? null,
+    orderDate,
+    completionStatus: status,
+    statusUpdatedAt: String(row.status_updated_at ?? `${orderDate}T00:00:00+08:00`),
+    completedAt: (row.completed_at as string | null) ?? null,
+    idempotencyKey: id,
+    createdByAdminId: null,
+    sourceHistoricalLogId: String(row.source_log_id),
+    createdAt: String(row.created_at ?? `${orderDate}T00:00:00+08:00`),
+    updatedAt: String(row.updated_at ?? row.created_at ?? `${orderDate}T00:00:00+08:00`),
+  };
+}
+
+function walkInOrderIdFromTransactionId(id: string): string {
+  if (id.startsWith('walk-in:historical:')) {
+    const segments = id.slice('walk-in:historical:'.length).split(':');
+    return segments[segments.length - 1] ?? '';
+  }
+  return id.slice('walk-in:'.length);
+}
+
+function mapOrderTransactionRow(
+  row: Record<string, unknown>,
+  convertedHistory?: { sourceLogId: string; walkInId: string; contactNumber: string },
+): OrderTransactionRecord {
+  const source = convertedHistory ? 'walk-in' : String(row.source) as OrderTransactionRecord['source'];
   const status = String(row.order_status) as OrderTransactionStatus;
   return {
-    id: String(row.id),
+    id: convertedHistory ? `walk-in:historical:${convertedHistory.sourceLogId}:${convertedHistory.walkInId}` : String(row.id),
     source,
+    ...(convertedHistory ? { sourceHistoricalLogId: convertedHistory.sourceLogId } : {}),
     customerId: typeof row.customer_id === 'string' ? row.customer_id : null,
     customerKey: typeof row.customer_key === 'string' ? row.customer_key : undefined,
     customerName: String(row.customer_name ?? ''),
-    contactInfo: String(row.contact_info ?? ''),
+    contactInfo: convertedHistory?.contactNumber ?? String(row.contact_info ?? ''),
     ...(typeof row.customer_email === 'string' && row.customer_email ? { customerEmail: row.customer_email } : {}),
     ...(typeof row.service_id === 'string' && row.service_id ? { serviceId: row.service_id } : {}),
     referenceCode: String(row.reference_code ?? ''),
@@ -4632,7 +4741,24 @@ export class SupabaseStore implements BackendStore {
       rows.push(...page as Record<string, unknown>[]);
       if (page.length < pageSize) break;
     }
-    return rows.map((row) => mapOrderTransactionRow(row));
+    const { data: convertedHistory, error: convertedHistoryError } = await this.db
+      .from('historical_order_records')
+      .select('source_log_id,walk_in_id,contact_number')
+      .eq('record_source', 'walk-in');
+    if (convertedHistoryError) throw new Error(convertedHistoryError.message || 'Unable to load converted walk-in records.');
+    const convertedIds = new Map((convertedHistory ?? []).map((row) => [String(row.source_log_id), {
+      walkInId: String(row.walk_in_id),
+      contactNumber: String(row.contact_number ?? ''),
+    }]));
+    return rows.map((row) => {
+      const rawId = String(row.id ?? '');
+      if (rawId.startsWith('historical:')) {
+        const sourceLogId = rawId.slice('historical:'.length);
+        const converted = convertedIds.get(sourceLogId);
+        if (converted) return mapOrderTransactionRow(row, { sourceLogId, ...converted });
+      }
+      return mapOrderTransactionRow(row);
+    });
   }
 
   async deleteOrderTransaction(id: string): Promise<OrderTransactionRecord | null> {
@@ -4642,7 +4768,7 @@ export class SupabaseStore implements BackendStore {
       return await this.deleteInquiry(id.slice('online:'.length)) ? order : null;
     }
     if (order.source === 'walk-in') {
-      return await this.deleteWalkInOrder(id.slice('walk-in:'.length)) ? order : null;
+      return await this.deleteWalkInOrder(walkInOrderIdFromTransactionId(id)) ? order : null;
     }
     if (order.source === 'historical') {
       const sourceLogId = id.slice('historical:'.length);
@@ -4664,7 +4790,7 @@ export class SupabaseStore implements BackendStore {
       if (order.source === 'online') {
         if (await this.deleteInquiry(order.id.slice('online:'.length))) deleted.push(order);
       } else if (order.source === 'walk-in') {
-        if (await this.deleteWalkInOrder(order.id.slice('walk-in:'.length))) deleted.push(order);
+        if (await this.deleteWalkInOrder(walkInOrderIdFromTransactionId(order.id))) deleted.push(order);
       } else if (order.source === 'historical') {
         const { data, error } = await this.db.from('historical_order_records').delete().eq('source_log_id', order.id.slice('historical:'.length)).select('source_log_id').maybeSingle();
         if (error) throw new Error(error.message || 'Unable to delete historical order record.');
@@ -4682,7 +4808,7 @@ export class SupabaseStore implements BackendStore {
     const page = Math.max(1, input.page ?? 1);
     const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 15));
     const start = (page - 1) * pageSize;
-    let query = this.db.from('walk_in_orders').select('*', { count: 'exact' });
+    let query = this.db.from('admin_walk_in_orders').select('*', { count: 'exact' });
     const search = input.search?.trim().replace(/[^\p{L}\p{N}@.+#\s-]/gu, ' ').replace(/\s+/g, ' ') ?? '';
     if (search) {
       query = query.or(`customer_name.ilike.%${search}%,contact_number.ilike.%${search}%,product_service.ilike.%${search}%,reference_code.ilike.%${search}%`);
@@ -4696,7 +4822,7 @@ export class SupabaseStore implements BackendStore {
   }
 
   async getWalkInOrderById(id: string): Promise<WalkInOrderRecord | null> {
-    const { data, error } = await this.db.from('walk_in_orders').select('*').eq('id', id).maybeSingle();
+    const { data, error } = await this.db.from('admin_walk_in_orders').select('*').eq('id', id).maybeSingle();
     if (error) throw new Error(error.message || 'Unable to load the walk-in transaction.');
     return data ? mapWalkInOrderRow(data) : null;
   }
@@ -4726,6 +4852,8 @@ export class SupabaseStore implements BackendStore {
     id: string,
     input: Partial<Pick<WalkInOrderRecord, 'customerName' | 'contactNumber' | 'productService' | 'quantity' | 'totalAmount' | 'paymentStatus' | 'orderDate' | 'completionStatus'>>,
   ): Promise<WalkInOrderRecord | null> {
+    const existing = await this.getWalkInOrderById(id);
+    if (!existing) return null;
     const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
     if (input.customerName !== undefined) patch.customer_name = input.customerName.trim();
     if (input.contactNumber !== undefined) patch.contact_number = input.contactNumber.trim();
@@ -4735,6 +4863,25 @@ export class SupabaseStore implements BackendStore {
     if (input.paymentStatus !== undefined) patch.payment_status = input.paymentStatus;
     if (input.orderDate !== undefined) patch.order_date = input.orderDate;
     if (input.completionStatus !== undefined) patch.completion_status = input.completionStatus;
+    if (existing.sourceHistoricalLogId) {
+      const historicalPatch: Record<string, unknown> = { updated_at: patch.updated_at };
+      if (patch.customer_name !== undefined) historicalPatch.customer_name = patch.customer_name;
+      if (patch.contact_number !== undefined) historicalPatch.contact_number = patch.contact_number;
+      if (patch.product_service !== undefined) historicalPatch.order_item = patch.product_service;
+      if (patch.quantity !== undefined) historicalPatch.quantity = patch.quantity;
+      if (patch.total_amount !== undefined) historicalPatch.total_amount = patch.total_amount;
+      if (patch.payment_status !== undefined) historicalPatch.payment_status = patch.payment_status;
+      if (patch.order_date !== undefined) historicalPatch.order_date = patch.order_date;
+      if (patch.completion_status !== undefined) historicalPatch.order_status = patch.completion_status;
+      const { data, error } = await this.db.from('historical_order_records')
+        .update(historicalPatch)
+        .eq('source_log_id', existing.sourceHistoricalLogId)
+        .eq('record_source', 'walk-in')
+        .select('*')
+        .maybeSingle();
+      if (error) throw new Error(error.message || 'Unable to update the walk-in transaction.');
+      return data ? mapHistoricalWalkInRow(data) : null;
+    }
     const { data, error } = await this.db.from('walk_in_orders').update(patch).eq('id', id).select('*').maybeSingle();
     if (error) throw new Error(error.message || 'Unable to update the walk-in transaction.');
     return data ? mapWalkInOrderRow(data) : null;
@@ -4743,7 +4890,14 @@ export class SupabaseStore implements BackendStore {
   async deleteWalkInOrder(id: string): Promise<boolean> {
     const { data, error } = await this.db.from('walk_in_orders').delete().eq('id', id).select('id').maybeSingle();
     if (error) throw new Error(error.message || 'Unable to delete the walk-in transaction.');
-    return Boolean(data);
+    if (data) return true;
+    const historical = await this.db.from('historical_order_records').delete()
+      .eq('walk_in_id', id)
+      .eq('record_source', 'walk-in')
+      .select('source_log_id')
+      .maybeSingle();
+    if (historical.error) throw new Error(historical.error.message || 'Unable to delete the walk-in transaction.');
+    return Boolean(historical.data);
   }
 
   async getClientById(id: string): Promise<CustomerRecord | null> {

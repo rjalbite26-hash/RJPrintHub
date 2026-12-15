@@ -3,7 +3,7 @@ import { Eye, MoreVertical, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { AdminModal } from './AdminModal';
 import { apiRequest } from '../lib/api';
 import { startVisiblePolling } from '../lib/visiblePolling';
-import type { WalkInCompletionStatus, WalkInOrderItem, WalkInPaymentStatus } from '../types';
+import type { WalkInOrderItem, WalkInPaymentStatus } from '../types';
 
 type Draft = {
   customerName: string;
@@ -11,9 +11,9 @@ type Draft = {
   productService: string;
   quantity: string;
   totalAmount: string;
-  paymentStatus: WalkInPaymentStatus;
+  paymentStatus: WalkInPaymentStatus | 'Unknown';
   orderDate: string;
-  completionStatus: WalkInCompletionStatus;
+  completionStatus: WalkInOrderItem['completionStatus'];
 };
 
 const emptyDraft = (): Draft => ({
@@ -36,7 +36,7 @@ function dateLabel(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString('en-PH', { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
-function paymentClass(status: WalkInPaymentStatus): string {
+function paymentClass(status: WalkInPaymentStatus | 'Unknown' | null): string {
   return status === 'Paid'
     ? 'border-[#C8DDCB] bg-[#E6F0E5] text-[#356348]'
     : status === 'Partially Paid'
@@ -44,9 +44,11 @@ function paymentClass(status: WalkInPaymentStatus): string {
       : 'border-[#DCE8ED] bg-[#F5FAFC] text-[#536F79]';
 }
 
-function completionClass(status: WalkInCompletionStatus): string {
+function completionClass(status: WalkInOrderItem['completionStatus']): string {
   return status === 'Completed'
     ? 'border-[#C8DDCB] bg-[#E6F0E5] text-[#356348]'
+    : status === 'Cancelled'
+      ? 'border-[#F2C5B9] bg-[#FFF0EA] text-[#A63A27]'
     : status === 'In Progress'
       ? 'border-[#BDD5E9] bg-[#DCEAF5] text-[#3D6788]'
       : 'border-[#F1D89E] bg-[#FCEBC5] text-[#896613]';
@@ -130,7 +132,7 @@ export function WalkInOrdersPanel({
       productService: order.productService,
       quantity: String(order.quantity),
       totalAmount: String(order.totalAmount),
-      paymentStatus: order.paymentStatus,
+      paymentStatus: order.paymentStatus ?? 'Unknown',
       orderDate: order.orderDate,
       completionStatus: order.completionStatus,
     });
@@ -262,11 +264,11 @@ export function WalkInOrdersPanel({
                   : orders.length === 0 ? <tr><td colSpan={9} className="px-5 py-12 text-center text-[#667982]">No walk-in transactions match this search.</td></tr>
                     : orders.map((order) => <tr key={order.id} className="hover:bg-[#FAFCFD]">
                       <td className="px-4 py-3"><span className="block font-semibold text-[#151515]">{order.referenceCode}</span><span className="mt-1 inline-flex rounded-full bg-[#E4F8FC] px-2 py-0.5 text-[10px] font-semibold text-[#087fa1]">Walk-in Customer</span></td>
-                      <td className="px-4 py-3"><span className="block font-semibold text-[#151515]">{order.customerName}</span><span className="mt-1 block text-xs text-[#667982]">{order.contactNumber}</span></td>
+                      <td className="px-4 py-3"><span className="block font-semibold text-[#151515]">{order.customerName}</span><span className="mt-1 block text-xs text-[#667982]">{order.contactNumber || 'No contact on file'}</span></td>
                       <td className="max-w-56 whitespace-normal break-words px-4 py-3 text-[#536F79]">{order.productService}</td>
                       <td className="px-4 py-3 tabular-nums">{order.quantity}</td>
                       <td className="whitespace-nowrap px-4 py-3 font-semibold text-[#087fa1]">{money(order.totalAmount)}</td>
-                      <td className="px-4 py-3"><span className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold ${paymentClass(order.paymentStatus)}`}>{order.paymentStatus}</span></td>
+                      <td className="px-4 py-3"><span className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold ${paymentClass(order.paymentStatus)}`}>{order.paymentStatus ?? 'Unknown'}</span></td>
                       <td className="px-4 py-3"><span className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold ${completionClass(order.completionStatus)}`}>{order.completionStatus}</span></td>
                       <td className="whitespace-nowrap px-4 py-3 text-xs text-[#667982]">{dateLabel(order.orderDate)}</td>
                       <td className="relative px-4 py-3 text-right"><button type="button" onClick={() => setOpenActionId((current) => current === order.id ? null : order.id)} aria-label={`Actions for walk-in order ${order.referenceCode}`} aria-expanded={openActionId === order.id} className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-[#536F79] hover:bg-[#F5FAFC]"><MoreVertical className="h-5 w-5" aria-hidden="true" /></button>{openActionId === order.id && <><button type="button" aria-label="Close transaction actions" className="fixed inset-0 z-20 cursor-default" onClick={() => setOpenActionId(null)} /><div role="menu" className="absolute right-3 z-30 mt-1 w-44 rounded-xl border border-[#DCE8ED] bg-white p-1.5 text-left shadow-lg"><button type="button" role="menuitem" onClick={() => { setViewing(order); setOpenActionId(null); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-sm text-[#536F79] hover:bg-[#F5FAFC]"><Eye className="h-4 w-4" />View</button><button type="button" role="menuitem" onClick={() => { openEdit(order); setOpenActionId(null); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-sm text-[#536F79] hover:bg-[#F5FAFC]"><Pencil className="h-4 w-4" />Edit</button><button type="button" role="menuitem" onClick={() => { setDeleting(order); setOpenActionId(null); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-sm text-[#A63A27] hover:bg-[#FFF0EA]"><Trash2 className="h-4 w-4" />Delete</button></div></>}</td>
@@ -291,13 +293,13 @@ export function WalkInOrdersPanel({
           <div className="grid min-h-0 grid-cols-1 gap-4 overflow-y-auto p-5 sm:grid-cols-2 sm:p-6">
             {formError && <div role="alert" className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-sm text-[#B91C1C] sm:col-span-2">{formError}</div>}
             <label className="text-xs font-semibold text-[#536F79]">Customer Name<input required maxLength={100} value={draft.customerName} onChange={(event) => setDraft((value) => ({ ...value, customerName: event.target.value }))} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#151515]" autoComplete="name" /></label>
-            <label className="text-xs font-semibold text-[#536F79]">Contact Number<input required maxLength={40} value={draft.contactNumber} onChange={(event) => setDraft((value) => ({ ...value, contactNumber: event.target.value }))} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#151515]" inputMode="tel" autoComplete="tel" /></label>
+            <label className="text-xs font-semibold text-[#536F79]">Contact Number{editing?.sourceHistoricalLogId && <span className="font-normal"> (Optional)</span>}<input required={!editing || !editing.sourceHistoricalLogId || Boolean(draft.contactNumber)} maxLength={40} value={draft.contactNumber} onChange={(event) => setDraft((value) => ({ ...value, contactNumber: event.target.value }))} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#151515]" inputMode="tel" autoComplete="tel" /></label>
             <label className="text-xs font-semibold text-[#536F79] sm:col-span-2">Product or Service{services.length ? <><input required maxLength={160} list="walk-in-active-services" value={draft.productService} onChange={(event) => chooseService(event.target.value)} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#151515]" placeholder="Search active services…" /><datalist id="walk-in-active-services">{services.map((service) => <option key={service.id} value={service.serviceName}>{typeof service.basePricePhp === 'number' ? money(service.basePricePhp) : service.pricePhp}</option>)}</datalist></> : <input disabled value="Loading active services…" className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#667982]" />}</label>
             <label className="text-xs font-semibold text-[#536F79]">Quantity<input required type="number" min="1" max="100000" step="1" value={draft.quantity} onChange={(event) => changeQuantity(event.target.value)} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#151515]" /></label>
             <label className="text-xs font-semibold text-[#536F79]">Total Amount (₱)<input required type="number" min="0" max="9999999999.99" step="0.01" value={draft.totalAmount} onChange={(event) => { setManualTotal(true); setDraft((value) => ({ ...value, totalAmount: event.target.value })); }} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#151515]" placeholder="0.00" /></label>
-            <label className="text-xs font-semibold text-[#536F79]">Payment Status<select value={draft.paymentStatus} onChange={(event) => setDraft((value) => ({ ...value, paymentStatus: event.target.value as WalkInPaymentStatus }))} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] bg-white px-3 text-sm text-[#151515]"><option>Paid</option><option>Unpaid</option><option>Partially Paid</option></select></label>
+            <label className="text-xs font-semibold text-[#536F79]">Payment Status<select value={draft.paymentStatus} onChange={(event) => setDraft((value) => ({ ...value, paymentStatus: event.target.value as Draft['paymentStatus'] }))} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] bg-white px-3 text-sm text-[#151515]">{editing?.sourceHistoricalLogId && <option>Unknown</option>}<option>Paid</option><option>Unpaid</option><option>Partially Paid</option></select></label>
             <label className="text-xs font-semibold text-[#536F79]">Order Date<input required type="date" value={draft.orderDate} onChange={(event) => setDraft((value) => ({ ...value, orderDate: event.target.value }))} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm text-[#151515]" /></label>
-            <label className="text-xs font-semibold text-[#536F79] sm:col-span-2">Order Completion Status<select value={draft.completionStatus} onChange={(event) => setDraft((value) => ({ ...value, completionStatus: event.target.value as WalkInCompletionStatus }))} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] bg-white px-3 text-sm text-[#151515]"><option>Pending</option><option>In Progress</option><option>Completed</option></select></label>
+            <label className="text-xs font-semibold text-[#536F79] sm:col-span-2">Order Completion Status<select value={draft.completionStatus} onChange={(event) => setDraft((value) => ({ ...value, completionStatus: event.target.value as WalkInOrderItem['completionStatus'] }))} className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] bg-white px-3 text-sm text-[#151515]"><option>Pending</option><option>In Progress</option><option>Completed</option>{editing?.sourceHistoricalLogId && <option>Cancelled</option>}</select></label>
           </div>
           <div className="flex flex-col-reverse gap-2 border-t border-[#F0F5F7] p-4 sm:flex-row sm:justify-end sm:px-6"><button type="button" onClick={() => setEditorOpen(false)} disabled={saving} className="min-h-11 rounded-xl border border-[#DCE8ED] px-4 text-sm font-semibold text-[#536F79]">Cancel</button><button type="submit" disabled={saving} className="inline-flex min-h-11 items-center justify-center rounded-xl bg-[#0799bf] px-5 text-sm font-semibold text-white hover:bg-[#087fa1] disabled:cursor-wait disabled:opacity-60">{saving ? 'Saving…' : editing ? 'Save changes' : 'Save Record'}</button></div>
         </form>
@@ -306,7 +308,7 @@ export function WalkInOrdersPanel({
       {viewing && <AdminModal ariaLabelledBy="walk-in-order-view-title" onBackdropClick={() => setViewing(null)} className="p-3 sm:p-4">
         <section className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl sm:p-6">
           <div className="flex items-start justify-between gap-3"><div><span className="inline-flex rounded-full bg-[#E4F8FC] px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-[#087fa1]">Walk-in Customer</span><h2 id="walk-in-order-view-title" className="mt-2 text-xl font-bold text-[#151515]">{viewing.referenceCode}</h2></div><button type="button" onClick={() => setViewing(null)} aria-label="Close transaction details" className="rounded-lg p-2 text-[#667982] hover:bg-[#F5FAFC]"><X className="h-4 w-4" /></button></div>
-          <dl className="mt-5 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2"><div><dt className="text-xs text-[#667982]">Customer</dt><dd className="mt-1 font-semibold text-[#151515]">{viewing.customerName}</dd></div><div><dt className="text-xs text-[#667982]">Contact</dt><dd className="mt-1 font-semibold text-[#151515]">{viewing.contactNumber}</dd></div><div className="sm:col-span-2"><dt className="text-xs text-[#667982]">Product or Service</dt><dd className="mt-1 font-semibold text-[#151515]">{viewing.productService}</dd></div><div><dt className="text-xs text-[#667982]">Quantity</dt><dd className="mt-1 font-semibold text-[#151515]">{viewing.quantity}</dd></div><div><dt className="text-xs text-[#667982]">Total Amount</dt><dd className="mt-1 font-semibold text-[#087fa1]">{money(viewing.totalAmount)}</dd></div><div><dt className="text-xs text-[#667982]">Payment Status</dt><dd className="mt-1 font-semibold text-[#151515]">{viewing.paymentStatus}</dd></div><div><dt className="text-xs text-[#667982]">Order Status</dt><dd className="mt-1 font-semibold text-[#151515]">{viewing.completionStatus}</dd></div><div><dt className="text-xs text-[#667982]">Order Date</dt><dd className="mt-1 font-semibold text-[#151515]">{dateLabel(viewing.orderDate)}</dd></div></dl>
+          <dl className="mt-5 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2"><div><dt className="text-xs text-[#667982]">Customer</dt><dd className="mt-1 font-semibold text-[#151515]">{viewing.customerName}</dd></div><div><dt className="text-xs text-[#667982]">Contact</dt><dd className="mt-1 font-semibold text-[#151515]">{viewing.contactNumber || 'Not provided'}</dd></div><div className="sm:col-span-2"><dt className="text-xs text-[#667982]">Product or Service</dt><dd className="mt-1 font-semibold text-[#151515]">{viewing.productService}</dd></div><div><dt className="text-xs text-[#667982]">Quantity</dt><dd className="mt-1 font-semibold text-[#151515]">{viewing.quantity}</dd></div><div><dt className="text-xs text-[#667982]">Total Amount</dt><dd className="mt-1 font-semibold text-[#087fa1]">{money(viewing.totalAmount)}</dd></div><div><dt className="text-xs text-[#667982]">Payment Status</dt><dd className="mt-1 font-semibold text-[#151515]">{viewing.paymentStatus ?? 'Unknown'}</dd></div><div><dt className="text-xs text-[#667982]">Order Status</dt><dd className="mt-1 font-semibold text-[#151515]">{viewing.completionStatus}</dd></div><div><dt className="text-xs text-[#667982]">Order Date</dt><dd className="mt-1 font-semibold text-[#151515]">{dateLabel(viewing.orderDate)}</dd></div></dl>
         </section>
       </AdminModal>}
 

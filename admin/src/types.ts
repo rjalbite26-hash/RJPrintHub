@@ -109,18 +109,20 @@ export interface WalkInOrderItem {
   productService: string;
   quantity: number;
   totalAmount: number;
-  paymentStatus: WalkInPaymentStatus;
+  paymentStatus: WalkInPaymentStatus | null;
   orderDate: string;
-  completionStatus: WalkInCompletionStatus;
+  completionStatus: WalkInCompletionStatus | 'Cancelled';
   statusUpdatedAt: string;
   completedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  sourceHistoricalLogId?: string | null;
 }
 
 export interface OrderTransactionItem {
   id: string;
   source: 'online' | 'walk-in' | 'legacy' | 'historical';
+  sourceHistoricalLogId?: string | null;
   customerId: string | null;
   customerKey?: string;
   customerName: string;

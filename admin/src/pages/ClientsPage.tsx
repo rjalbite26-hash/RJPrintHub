@@ -661,20 +661,16 @@ export function ClientsPage() {
       )}
       {notice && <div role="status" className="rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-3 text-sm text-[#166534]">{notice}</div>}
 
-      <div className="flex flex-wrap items-end gap-3">
-        <label className="grid gap-1 text-xs font-semibold text-[#667982]">
-          Customer type
-          <select
-            aria-label="Filter customer records by type"
-            value={sourceFilter}
-            onChange={(event) => { setSourceFilter(event.target.value as CustomerSourceFilter); setPage(1); }}
-            className="h-10 min-w-48 rounded-xl border border-[#DCE8ED] bg-white px-3 text-sm font-medium text-[#26383F]"
-          >
-            <option value="all">All Customers</option>
-            <option value="online">Online Customers</option>
-            <option value="walk-in">Walk-in Customers</option>
-          </select>
-        </label>
+      <div aria-label="Filter customer records" className="inline-flex flex-wrap gap-1 rounded-xl border border-[#DCE8ED] bg-[#F5FAFC] p-1">
+        {([
+          ['all', 'All Customers'],
+          ['online', 'Online Customers'],
+          ['walk-in', 'Walk-in Customers'],
+        ] as const).map(([value, label]) => (
+          <button key={value} type="button" aria-pressed={sourceFilter === value} onClick={() => { setSourceFilter(value); setPage(1); }} className={`min-h-10 rounded-lg px-3 text-sm font-semibold transition-colors ${sourceFilter === value ? 'bg-white text-[#087fa1] shadow-sm' : 'text-[#667982] hover:bg-white/70'}`}>
+            {label}
+          </button>
+        ))}
       </div>
 
       <div className="relative max-w-md">

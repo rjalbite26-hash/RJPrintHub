@@ -825,9 +825,9 @@ function createFlexibleMagneticSheet() {
   );
   applyFlexibleSheetCurve(printSurfaceGeometry);
   const printSurface = new THREE.Mesh(printSurfaceGeometry, frontMaterial);
-  // Keep the artwork nearly flush with the extrusion's beveled front face so
-  // it reads as a printed coating instead of a paper layer floating above it.
-  printSurface.position.z = 0.027;
+  // Keep a small clearance above the beveled front face. The previous near-zero
+  // clearance let the body win the depth test and hide the uploaded artwork.
+  printSurface.position.z = 0.04;
   printSurface.castShadow = false;
   printSurface.renderOrder = 2;
   group.add(printSurface);

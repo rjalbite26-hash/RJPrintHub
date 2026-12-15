@@ -259,6 +259,7 @@ export function ClientsPage() {
   const [recordMenuId, setRecordMenuId] = useState<string | null>(null);
   const [deleteRecordTarget, setDeleteRecordTarget] = useState<{ client: ClientItem; orders: OrderTransactionItem[] } | null>(null);
   const [deleteRecordBusy, setDeleteRecordBusy] = useState(false);
+  const [deleteRecordPin, setDeleteRecordPin] = useState('');
   const deleteRecordBusyRef = useRef(false);
   const [deleteOrderTarget, setDeleteOrderTarget] = useState<OrderTransactionItem | null>(null);
   const [deleteOrderBusy, setDeleteOrderBusy] = useState(false);
@@ -316,6 +317,7 @@ export function ClientsPage() {
 
   async function prepareDeleteCustomerRecords(client: ClientItem) {
     setError(null);
+    setDeleteRecordPin('');
     try {
       const detail = await apiRequest<{ client: ClientItem; orders?: OrderTransactionItem[] }>(`/api/admin/clients/${encodeURIComponent(client.id)}`);
       setDeleteRecordTarget({ client, orders: detail.orders ?? [] });
@@ -326,14 +328,23 @@ export function ClientsPage() {
 
   async function confirmDeleteCustomerRecords() {
     if (!deleteRecordTarget || deleteRecordBusyRef.current) return;
+    if (!/^\d{6}$/.test(deleteRecordPin)) {
+      setError('Enter your 6-digit security PIN to confirm deleting these records.');
+      return;
+    }
     deleteRecordBusyRef.current = true;
     setDeleteRecordBusy(true);
     const currentId = deleteRecordTarget.client.id;
     try {
+      await apiRequest('/api/admin/auth/reauth', {
+        method: 'POST',
+        body: { pin: deleteRecordPin },
+      });
       const result = await apiRequest<{ deletedCount: number; requestedCount: number; partial: boolean }>(
         `/api/admin/clients/${encodeURIComponent(currentId)}/records`, { method: 'DELETE' },
       );
       setDeleteRecordTarget(null);
+      setDeleteRecordPin('');
       if (selectedDetail?.client.id === currentId) setSelectedDetail(null);
       setNotice(result.partial
         ? `Deleted ${result.deletedCount} of ${result.requestedCount} order records. Reloading to show the remaining records.`
@@ -344,6 +355,7 @@ export function ClientsPage() {
     } finally {
       deleteRecordBusyRef.current = false;
       setDeleteRecordBusy(false);
+      setDeleteRecordPin('');
     }
   }
 
@@ -963,7 +975,7 @@ export function ClientsPage() {
       )}
 
       {deleteRecordTarget && (
-        <AdminModal role="alertdialog" ariaLabelledBy="delete-customer-records-title" ariaDescribedBy="delete-customer-records-description" onBackdropClick={() => { if (!deleteRecordBusy) setDeleteRecordTarget(null); }} className="p-2 sm:p-4">
+        <AdminModal role="alertdialog" ariaLabelledBy="delete-customer-records-title" ariaDescribedBy="delete-customer-records-description" onBackdropClick={() => { if (!deleteRecordBusy) { setDeleteRecordTarget(null); setDeleteRecordPin(''); setError(null); } }} className="p-2 sm:p-4">
           <section className="w-full max-w-lg rounded-2xl border border-[#DCE8ED] bg-white p-5 shadow-xl sm:p-6">
             <div className="flex items-start justify-between gap-4">
               <div>
@@ -972,12 +984,27 @@ export function ClientsPage() {
                   This permanently deletes {deleteRecordTarget.orders.length} transaction record{deleteRecordTarget.orders.length === 1 ? '' : 's'} for <strong>{deleteRecordTarget.client.fullName}</strong>, including online, walk-in, and legacy orders. Their website login account and reviews will remain.
                 </p>
               </div>
-              <button type="button" aria-label="Close confirmation" disabled={deleteRecordBusy} onClick={() => setDeleteRecordTarget(null)} className="rounded-lg p-2 text-[#667982] hover:bg-[#F5FAFC] disabled:opacity-50"><X className="h-5 w-5" /></button>
+              <button type="button" aria-label="Close confirmation" disabled={deleteRecordBusy} onClick={() => { setDeleteRecordTarget(null); setDeleteRecordPin(''); setError(null); }} className="rounded-lg p-2 text-[#667982] hover:bg-[#F5FAFC] disabled:opacity-50"><X className="h-5 w-5" /></button>
             </div>
+            <label className="mt-4 block text-xs font-semibold text-[#536F79]">
+              Confirm with your 6-digit security PIN
+              <input
+                type="password"
+                inputMode="numeric"
+                autoComplete="current-password"
+                pattern="[0-9]{6}"
+                maxLength={6}
+                value={deleteRecordPin}
+                onChange={(event) => { setDeleteRecordPin(event.target.value.replace(/\D/g, '').slice(0, 6)); setError(null); }}
+                onKeyDown={(event) => { if (event.key === 'Enter') void confirmDeleteCustomerRecords(); }}
+                aria-label="6-digit security PIN"
+                className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm font-normal tracking-[0.35em] text-[#151515] focus:border-[#0799bf]"
+              />
+            </label>
             {error && <p role="alert" className="mt-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-sm text-[#B91C1C]">{error}</p>}
             <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <button type="button" disabled={deleteRecordBusy} onClick={() => setDeleteRecordTarget(null)} className="min-h-11 rounded-xl border border-[#DCE8ED] px-4 text-sm font-semibold text-[#536F79] hover:bg-[#F5FAFC] disabled:opacity-50">Cancel</button>
-              <button type="button" disabled={deleteRecordBusy} onClick={() => void confirmDeleteCustomerRecords()} className="min-h-11 rounded-xl bg-[#B42318] px-4 text-sm font-semibold text-white hover:bg-[#912018] disabled:opacity-60">{deleteRecordBusy ? 'Deleting…' : 'Delete records'}</button>
+              <button type="button" disabled={deleteRecordBusy} onClick={() => { setDeleteRecordTarget(null); setDeleteRecordPin(''); setError(null); }} className="min-h-11 rounded-xl border border-[#DCE8ED] px-4 text-sm font-semibold text-[#536F79] hover:bg-[#F5FAFC] disabled:opacity-50">Cancel</button>
+              <button type="button" disabled={deleteRecordBusy || deleteRecordPin.length !== 6} onClick={() => void confirmDeleteCustomerRecords()} className="min-h-11 rounded-xl bg-[#B42318] px-4 text-sm font-semibold text-white hover:bg-[#912018] disabled:opacity-60">{deleteRecordBusy ? 'Deleting…' : 'Delete records'}</button>
             </div>
           </section>
         </AdminModal>

@@ -19,6 +19,22 @@ function formatRecordAmount(value?: number | null): string {
   return `₱${(value ?? 0).toLocaleString('en-PH', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 }
 
+function customerOrderSpend(order: OrderTransactionItem): number {
+  if (typeof order.paidAmount === 'number' && Number.isFinite(order.paidAmount)) {
+    return Math.max(0, order.paidAmount);
+  }
+
+  const isCompletedLegacyImport = order.status === 'Completed'
+    && order.paymentStatus === null
+    && (order.source === 'legacy' || order.source === 'historical' || Boolean(order.sourceHistoricalLogId))
+    && typeof order.totalAmount === 'number'
+    && Number.isFinite(order.totalAmount);
+
+  // Older imported logs have no payment rows. Their completed saved totals
+  // are treated as paid under the existing legacy revenue rule.
+  return isCompletedLegacyImport ? Math.max(0, order.totalAmount!) : 0;
+}
+
 function getInitials(fullName: string): string {
   return fullName.trim().split(/\s+/).slice(0, 2).map((part) => part[0] ?? '').join('').toUpperCase() || 'CU';
 }
@@ -250,9 +266,7 @@ export function ClientsPage() {
   const mostRecentOrder = [...customerOrders].sort((first, second) =>
     new Date(second.orderDate).getTime() - new Date(first.orderDate).getTime(),
   )[0];
-  const paidHistory = customerOrders.filter((order) => typeof order.paidAmount === 'number');
-  const hasSpentData = paidHistory.length > 0;
-  const totalSpent = paidHistory.reduce((sum, order) => sum + (order.paidAmount ?? 0), 0);
+  const totalSpent = customerOrders.reduce((sum, order) => sum + customerOrderSpend(order), 0);
   const detailProfile = selectedDetail?.profile;
   const detailStatus = detailLoading && !detailProfile
     ? 'Loading'
@@ -802,7 +816,7 @@ export function ClientsPage() {
                   </div>
                   <div className="rounded-2xl border border-[#DCE8ED] bg-white p-4 sm:p-5">
                     <p className="text-xs font-semibold text-[#667982]">Total spent</p>
-                    <p className="mt-1 text-2xl font-bold tabular-nums text-[#087fa1]">{detailLoading ? '…' : detailError ? 'Unavailable' : hasSpentData ? formatRecordAmount(totalSpent) : 'Unavailable'}</p>
+                    <p className="mt-1 text-2xl font-bold tabular-nums text-[#087fa1]">{detailLoading ? '…' : detailError ? 'Unavailable' : formatRecordAmount(totalSpent)}</p>
                   </div>
                 </section>
 

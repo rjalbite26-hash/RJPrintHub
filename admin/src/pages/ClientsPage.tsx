@@ -673,22 +673,23 @@ export function ClientsPage() {
         ))}
       </div>
 
-      <div className="relative max-w-md">
-        <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#858585]" />
-        <input
-          type="search"
-          value={search}
-          onChange={(e) => {
-            setSearch(e.target.value);
-            setPage(1);
-          }}
-          placeholder="Search customer or order..."
-          aria-label="Search customer records"
-          className="h-10 w-full rounded-xl border border-[#DCE8ED] bg-white pl-10 pr-4 text-sm text-[#151515]"
-        />
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <div className="relative w-full max-w-md">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#858585]" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
+            placeholder="Search customer or order..."
+            aria-label="Search customer records"
+            className="h-10 w-full rounded-xl border border-[#DCE8ED] bg-white pl-10 pr-4 text-sm text-[#151515]"
+          />
+        </div>
+        <WalkInOrdersPanel onNotice={(message) => { setNotice(message); void loadClients(); }} />
       </div>
-
-      {sourceFilter !== 'online' && <WalkInOrdersPanel visible search={search} onNotice={setNotice} />}
 
       {/* One row per reliable customer identity, including online, walk-in, and legacy orders. */}
       <div className="w-full overflow-x-auto overscroll-x-contain rounded-2xl border border-[#DCE8ED] bg-white" role="region" aria-label="Customer records table; scroll horizontally on small screens" tabIndex={0}>

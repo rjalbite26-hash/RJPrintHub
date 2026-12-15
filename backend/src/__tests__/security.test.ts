@@ -779,7 +779,8 @@ describe('RJ HUB Printing — 12-Case Backend & Admin Security Test Suite', () =
     expect(pollSeen.body.adminOnline).toBe(true);
     expect(pollSeen.body.inquiry.adminSeenAt).toBeTruthy();
 
-    // Accept the order request without creating a Customer Record until completion; archive stays in Order Requests.
+    // Accept keeps the order in Order Requests while unified Customer Records
+    // also includes its customer identity regardless of order status.
     const acceptA = await request(ctx.app)
       .post(`/api/admin/inquiries/${inqA.body.inquiry.id}/accept`)
       .set('Cookie', [`rjhub_admin_session=${auth.session}`, `rjhub_csrf=${auth.csrf}`])
@@ -792,7 +793,7 @@ describe('RJ HUB Printing — 12-Case Backend & Admin Security Test Suite', () =
       .set('Cookie', [`rjhub_admin_session=${auth.session}`]);
     expect(customerRecordsBeforeCompletion.body.clients.some((client: { id: string; fullName: string }) =>
       client.fullName === 'Alice Reyes',
-    )).toBe(false);
+    )).toBe(true);
 
     await request(ctx.app)
       .post(`/api/admin/inquiries/${inqB.body.inquiry.id}/decline`)

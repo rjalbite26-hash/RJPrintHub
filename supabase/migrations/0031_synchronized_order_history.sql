@@ -123,8 +123,10 @@ SET customer_id = matches.customer_id
 FROM unique_matches matches
 WHERE i.id = matches.inquiry_id AND i.customer_id IS NULL;
 
--- A read-only normalized order source for all three admin views.
-CREATE OR REPLACE VIEW public.admin_order_transactions AS
+-- Replace the raw transaction source underneath the existing revenue-aware
+-- admin_order_transactions view. That outer view adds refunded, retained,
+-- payment-source, and revenue columns and must keep its existing shape.
+CREATE OR REPLACE VIEW public.admin_order_transactions_pre_revenue AS
 WITH customer_identity AS (
   SELECT c.id,
     lower(coalesce(max(nullif(trim(a.email), '')), substring(c.contact_info from '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'))) AS email,
@@ -261,5 +263,7 @@ UNION ALL SELECT * FROM legacy_customer_rows
 UNION ALL SELECT * FROM walk_in_rows
 UNION ALL SELECT * FROM historical_rows;
 
+REVOKE ALL ON public.admin_order_transactions_pre_revenue FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.admin_order_transactions_pre_revenue TO service_role;
 REVOKE ALL ON public.admin_order_transactions FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.admin_order_transactions TO service_role;

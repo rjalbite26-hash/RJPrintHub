@@ -28,6 +28,8 @@ export function UserManagementPage() {
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<PendingAction>(null);
   const [banReason, setBanReason] = useState('');
+  const [reauthPin, setReauthPin] = useState('');
+  const [actionError, setActionError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const loadUsers = useCallback(async (silent = false) => {
@@ -66,10 +68,18 @@ export function UserManagementPage() {
 
   async function confirmAction() {
     if (!pendingAction || saving) return;
+    if (!/^\d{6}$/.test(reauthPin)) {
+      setActionError('Enter your 6-digit security PIN to confirm this account change.');
+      return;
+    }
     setSaving(true);
-    setError(null);
+    setActionError(null);
     try {
       const { user, action } = pendingAction;
+      await apiRequest('/api/admin/auth/reauth', {
+        method: 'POST',
+        body: { pin: reauthPin },
+      });
       if (action === 'remove') {
         await apiRequest(`/api/admin/users/${encodeURIComponent(user.id)}`, { method: 'DELETE' });
         setUsers((current) => current.filter((item) => item.id !== user.id));
@@ -86,10 +96,12 @@ export function UserManagementPage() {
       }
       setPendingAction(null);
       setBanReason('');
+      setReauthPin('');
     } catch (actionError) {
-      setError(actionError instanceof Error ? actionError.message : 'Unable to update this customer account.');
+      setActionError(actionError instanceof Error ? actionError.message : 'Unable to update this customer account.');
     } finally {
       setSaving(false);
+      setReauthPin('');
     }
   }
 
@@ -106,11 +118,11 @@ export function UserManagementPage() {
         {openMenuId === user.id && <>
           <button type="button" aria-label="Close account actions" className="fixed inset-0 z-20 cursor-default" onClick={() => setOpenMenuId(null)} />
           <div role="menu" className="absolute right-0 z-30 mt-1 w-52 rounded-xl border border-[#DCE8ED] bg-white p-1.5 shadow-lg">
-            <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); setBanReason(user.statusReason ?? ''); setPendingAction({ user, action: user.accountStatus === 'banned' ? 'unban' : 'ban' }); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-[#26383F] hover:bg-[#F5FAFC]">
+            <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); setBanReason(user.statusReason ?? ''); setReauthPin(''); setActionError(null); setPendingAction({ user, action: user.accountStatus === 'banned' ? 'unban' : 'ban' }); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-[#26383F] hover:bg-[#F5FAFC]">
               {user.accountStatus === 'banned' ? <ShieldCheck className="h-4 w-4 text-[#087fa1]" aria-hidden="true" /> : <Ban className="h-4 w-4 text-[#A63A27]" aria-hidden="true" />}
               {user.accountStatus === 'banned' ? 'Unban User' : 'Ban User'}
             </button>
-            <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); setPendingAction({ user, action: 'remove' }); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-[#A63A27] hover:bg-[#FFF0EA]">
+            <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); setReauthPin(''); setActionError(null); setPendingAction({ user, action: 'remove' }); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-[#A63A27] hover:bg-[#FFF0EA]">
               <Trash2 className="h-4 w-4" aria-hidden="true" />Remove User
             </button>
           </div>
@@ -138,7 +150,69 @@ export function UserManagementPage() {
         {total > 25 && <div className="flex items-center justify-between border-t border-[#DCE8ED] px-4 py-3 text-xs text-[#667982]"><span>Page {page} of {totalPages}</span><div className="flex gap-2"><button type="button" disabled={page <= 1} onClick={() => setPage((current) => current - 1)} className="min-h-10 rounded-lg border border-[#DCE8ED] bg-white px-3 font-semibold disabled:opacity-50">Previous</button><button type="button" disabled={page >= totalPages} onClick={() => setPage((current) => current + 1)} className="min-h-10 rounded-lg border border-[#DCE8ED] bg-white px-3 font-semibold disabled:opacity-50">Next</button></div></div>}
       </div>
 
-      {pendingAction && <AdminModal role="alertdialog" ariaLabelledBy="user-account-action-title" ariaDescribedBy="user-account-action-description" onBackdropClick={() => { if (!saving) setPendingAction(null); }} className="p-3 sm:p-4"><section className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl sm:p-6"><div className="flex items-start justify-between gap-3"><div><h2 id="user-account-action-title" className="text-lg font-bold text-[#151515]">{actionLabel(pendingAction.action)}?</h2><p id="user-account-action-description" className="mt-2 text-sm leading-6 text-[#667982]">{pendingAction.action === 'remove' ? <>Remove the login profile for <strong>{pendingAction.user.fullName || pendingAction.user.email}</strong>? Their saved orders, transaction history, and customer reviews remain retained. The removed account will not be able to sign in again with the same login identity.</> : pendingAction.action === 'ban' ? <>Ban <strong>{pendingAction.user.fullName || pendingAction.user.email}</strong>? Current sessions will be revoked and the backend will block protected account actions. Existing orders remain unchanged.</> : <>Restore sign-in access for <strong>{pendingAction.user.fullName || pendingAction.user.email}</strong>? This does not change existing orders.</>}</p></div><button type="button" disabled={saving} onClick={() => setPendingAction(null)} aria-label="Close confirmation" className="rounded-lg p-2 text-[#667982] hover:bg-[#F5FAFC]"><X className="h-4 w-4" /></button></div>{pendingAction.action === 'ban' && <label className="mt-4 block text-xs font-semibold text-[#536F79]">Optional reason<textarea maxLength={500} rows={3} value={banReason} onChange={(event) => setBanReason(event.target.value)} className="mt-1.5 w-full resize-y rounded-xl border border-[#DCE8ED] p-3 text-sm font-normal text-[#151515]" placeholder="Internal reason for the account restriction" /></label>}<div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end"><button type="button" disabled={saving} onClick={() => setPendingAction(null)} className="min-h-11 rounded-xl border border-[#DCE8ED] px-4 text-sm font-semibold text-[#536F79]">Cancel</button><button type="button" disabled={saving} onClick={() => void confirmAction()} className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold text-white disabled:opacity-60 ${pendingAction.action === 'unban' ? 'bg-[#087fa1]' : 'bg-[#B42318]'}`}>{saving ? 'Saving…' : pendingAction.action === 'unban' ? <><Check className="h-4 w-4" />Unban user</> : pendingAction.action === 'ban' ? <><Ban className="h-4 w-4" />Ban user</> : 'Remove User'}</button></div></section></AdminModal>}
+      {pendingAction && (
+        <AdminModal
+          role="alertdialog"
+          ariaLabelledBy="user-account-action-title"
+          ariaDescribedBy="user-account-action-description"
+          onBackdropClick={() => {
+            if (!saving) {
+              setPendingAction(null);
+              setReauthPin('');
+              setActionError(null);
+            }
+          }}
+          className="p-3 sm:p-4"
+        >
+          <section className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl sm:p-6">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="user-account-action-title" className="text-lg font-bold text-[#151515]">{actionLabel(pendingAction.action)}?</h2>
+                <p id="user-account-action-description" className="mt-2 text-sm leading-6 text-[#667982]">
+                  {pendingAction.action === 'remove' ? <>
+                    Remove the login profile for <strong>{pendingAction.user.fullName || pendingAction.user.email}</strong>? Their saved orders, transaction history, and customer reviews remain retained. The removed account will not be able to sign in again with the same login identity.
+                  </> : pendingAction.action === 'ban' ? <>
+                    Ban <strong>{pendingAction.user.fullName || pendingAction.user.email}</strong>? Current sessions will be revoked and the backend will block protected account actions. Existing orders remain unchanged.
+                  </> : <>
+                    Restore sign-in access for <strong>{pendingAction.user.fullName || pendingAction.user.email}</strong>? This does not change existing orders.
+                  </>}
+                </p>
+              </div>
+              <button type="button" disabled={saving} onClick={() => { setPendingAction(null); setReauthPin(''); setActionError(null); }} aria-label="Close confirmation" className="rounded-lg p-2 text-[#667982] hover:bg-[#F5FAFC]">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {pendingAction.action === 'ban' && (
+              <label className="mt-4 block text-xs font-semibold text-[#536F79]">
+                Optional reason
+                <textarea maxLength={500} rows={3} value={banReason} onChange={(event) => setBanReason(event.target.value)} className="mt-1.5 w-full resize-y rounded-xl border border-[#DCE8ED] p-3 text-sm font-normal text-[#151515]" placeholder="Internal reason for the account restriction" />
+              </label>
+            )}
+            <label className="mt-4 block text-xs font-semibold text-[#536F79]">
+              Confirm with your 6-digit security PIN
+              <input
+                type="password"
+                inputMode="numeric"
+                autoComplete="current-password"
+                pattern="[0-9]{6}"
+                maxLength={6}
+                value={reauthPin}
+                onChange={(event) => setReauthPin(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                onKeyDown={(event) => { if (event.key === 'Enter') void confirmAction(); }}
+                className="mt-1.5 h-11 w-full rounded-xl border border-[#DCE8ED] px-3 text-sm font-normal tracking-[0.35em] text-[#151515] focus:border-[#0799bf]"
+                aria-label="6-digit security PIN"
+              />
+            </label>
+            {actionError && <p role="alert" className="mt-3 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-sm text-[#B91C1C]">{actionError}</p>}
+            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button type="button" disabled={saving} onClick={() => { setPendingAction(null); setReauthPin(''); setActionError(null); }} className="min-h-11 rounded-xl border border-[#DCE8ED] px-4 text-sm font-semibold text-[#536F79]">Cancel</button>
+              <button type="button" disabled={saving || reauthPin.length !== 6} onClick={() => void confirmAction()} className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold text-white disabled:opacity-60 ${pendingAction.action === 'unban' ? 'bg-[#087fa1]' : 'bg-[#B42318]'}`}>
+                {saving ? 'Saving…' : pendingAction.action === 'unban' ? <><Check className="h-4 w-4" />Unban user</> : pendingAction.action === 'ban' ? <><Ban className="h-4 w-4" />Ban user</> : 'Remove User'}
+              </button>
+            </div>
+          </section>
+        </AdminModal>
+      )}
     </div>
   );
 }

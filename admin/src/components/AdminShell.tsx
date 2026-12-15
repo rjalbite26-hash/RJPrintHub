@@ -5,6 +5,7 @@ import { AdminModal } from './AdminModal';
 import {
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   Menu,
   X,
 } from 'lucide-react';
@@ -114,7 +115,7 @@ export function AdminShell() {
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [profileDetailsOpen, setProfileDetailsOpen] = useState(false);
-  const [profileCardPosition] = useState<{ left: number; top: number; width: number } | null>(null);
+  const [profileCardPosition, setProfileCardPosition] = useState<{ left: number; top: number; width: number } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
@@ -124,6 +125,7 @@ export function AdminShell() {
   const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
   const mobileDrawerRef = useRef<HTMLElement>(null);
   const mobileDrawerCloseButtonRef = useRef<HTMLButtonElement>(null);
+  const profileButtonRef = useRef<HTMLButtonElement>(null);
   const notificationPanelRef = useRef<HTMLDivElement>(null);
 
   const unreadNotifications = useMemo(
@@ -312,6 +314,30 @@ export function AdminShell() {
     }
   }
 
+  function toggleProfileCard(button: HTMLButtonElement) {
+    if (profileMenuOpen) {
+      setProfileMenuOpen(false);
+      return;
+    }
+
+    const rect = button.getBoundingClientRect();
+    const width = Math.min(248, window.innerWidth - 24);
+    const cardHeight = 240;
+    const gutter = 12;
+    const isRtl = window.getComputedStyle(document.documentElement).direction === 'rtl';
+    const preferredLeft = isRtl ? rect.left - width - 6 : rect.right + 6;
+    const alternateLeft = isRtl ? rect.right + 6 : rect.left - width - 6;
+    const preferredFits = preferredLeft >= gutter && preferredLeft + width <= window.innerWidth - gutter;
+    const left = preferredFits
+      ? preferredLeft
+      : Math.max(gutter, Math.min(alternateLeft, window.innerWidth - width - gutter));
+    const alignedTop = rect.top + (rect.height - cardHeight) / 2;
+    const top = Math.max(gutter, Math.min(alignedTop, window.innerHeight - cardHeight - gutter));
+
+    setProfileCardPosition({ left, top, width });
+    setProfileMenuOpen(true);
+  }
+
 
   const renderSidebarInner = (iconOnly = collapsed, showBrand = true) => (
     <>
@@ -379,6 +405,27 @@ export function AdminShell() {
           );
         })}
       </nav>
+
+      <div className="mx-1 mb-2 shrink-0 overflow-hidden rounded-[18px] border border-[#DCE8ED] bg-white shadow-[0_4px_14px_rgba(21,33,39,0.04)]">
+        <button
+          type="button"
+          ref={profileButtonRef}
+          onClick={(event) => toggleProfileCard(event.currentTarget)}
+          title={iconOnly ? `${admin.displayName || 'Administrator'} profile` : undefined}
+          aria-expanded={profileMenuOpen}
+          aria-controls="admin-profile-actions"
+          className={`flex w-full items-center gap-3 py-3 text-left transition-colors hover:bg-[#F5FAFC] ${iconOnly ? 'justify-center px-1' : 'px-3'}`}
+        >
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-sm font-bold text-[#171717]">
+            {(admin.displayName || admin.email).charAt(0).toUpperCase()}
+          </span>
+          {!iconOnly && <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-semibold text-[#151515]">{admin.displayName || 'Administrator'}</span>
+            <span className="block truncate text-xs capitalize text-[#667982]">{admin.role}</span>
+          </span>}
+          {!iconOnly && <ChevronRight className={`h-4 w-4 shrink-0 text-[#858585] transition-transform ${profileMenuOpen ? 'rotate-90' : ''}`} aria-hidden="true" />}
+        </button>
+      </div>
 
       {/* Sidebar actions */}
       <div className={`mt-1 shrink-0 pt-2 flex items-center gap-1 ${iconOnly ? 'flex-col px-1' : 'justify-between px-2'}`}>

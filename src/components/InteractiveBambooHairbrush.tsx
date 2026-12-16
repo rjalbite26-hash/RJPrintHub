@@ -161,9 +161,8 @@ function createEngravingTexture(engraving: BambooHairbrushEngraving) {
 
   const text = engraving.text.trim();
   if (text) {
-    const landscape = engraving.orientation === 'landscape';
-    const maxWidth = (landscape ? canvas.height : canvas.width) * (isHead ? 0.9 : 0.58);
-    const maxHeight = (landscape ? canvas.width : canvas.height) * 0.62;
+    const maxWidth = canvas.width * (isHead ? 0.9 : 0.58);
+    const maxHeight = canvas.height * 0.62;
     let effectiveFontSize = engraving.fontSize;
     let lines: string[] = [];
     let lineHeight = effectiveFontSize * 1.15;
@@ -186,18 +185,15 @@ function createEngravingTexture(engraving: BambooHairbrushEngraving) {
     context.textBaseline = 'middle';
     const widestLine = Math.max(...lines.map((line) => context.measureText(line).width), 1);
     const textBlockHeight = lines.length * lineHeight;
-    const visualTextWidth = landscape ? textBlockHeight : widestLine;
-    const visualTextHeight = landscape ? widestLine : textBlockHeight;
+    const visualTextWidth = widestLine;
+    const visualTextHeight = textBlockHeight;
     const maxHorizontalOffset = Math.max(0, (canvas.width - visualTextWidth) / 2) * 0.82;
     const maxVerticalOffset = Math.max(0, (canvas.height - visualTextHeight) / 2) * 0.82;
-    // Keep the position sliders aligned with the customer's view when the
-    // whole brush turns into landscape orientation.
-    const centerX = canvas.width / 2 + (landscape ? -engraving.vertical : engraving.horizontal) / 50 * maxHorizontalOffset;
-    const centerY = canvas.height / 2 + (landscape ? engraving.horizontal : engraving.vertical) / 50 * maxVerticalOffset;
+    const centerX = canvas.width / 2 + (engraving.horizontal / 50) * maxHorizontalOffset;
+    const centerY = canvas.height / 2 + (engraving.vertical / 50) * maxVerticalOffset;
     context.translate(centerX, centerY);
-    // Counter-rotate the lettering against the brush's full screen-plane roll
-    // so it stays upright in both modes while remaining on the face.
-    context.rotate(-(INITIAL_ROLL + (landscape ? Math.PI / 2 : 0)));
+    // Render the lettering in the brush's local face coordinates. The brush's
+    // animated orientation then carries the text with the 3D surface.
     context.scale(engraving.flipHorizontal ? -1 : 1, engraving.flipVertical ? -1 : 1);
     const firstLineY = -((lines.length - 1) * lineHeight) / 2;
     lines.forEach((line, index) => {

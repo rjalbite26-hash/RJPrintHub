@@ -424,8 +424,10 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, p
     const model = createBambooHairbrush();
     const modelHeight = BRUSH_TOP - BRUSH_BOTTOM;
     const displayScale = 1.9 / modelHeight;
-    model.group.scale.setScalar(displayScale);
-    model.group.position.y = -0.18 - BRUSH_CENTER_Y * displayScale;
+    const isCompactViewport = window.matchMedia('(max-width: 520px)').matches;
+    let currentDisplayScale = displayScale * (isCompactViewport ? 0.86 : 1);
+    model.group.scale.setScalar(currentDisplayScale);
+    model.group.position.y = -0.18 - BRUSH_CENTER_Y * currentDisplayScale;
     model.group.rotation.set(targetRef.current.x, targetRef.current.y, targetRef.current.z);
     engravingMaterialsRef.current = model.engravingMaterials;
     engravingMeshesRef.current = model.engravingMeshes;
@@ -453,7 +455,7 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, p
 
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.ShadowMaterial({ opacity: 0.18 }));
     floor.rotation.x = -Math.PI / 2;
-    floor.position.y = new THREE.Box3().setFromObject(model.group).min.y - 0.025 * displayScale;
+    floor.position.y = new THREE.Box3().setFromObject(model.group).min.y - 0.025 * currentDisplayScale;
     floor.receiveShadow = true;
     scene.add(floor);
 
@@ -477,10 +479,15 @@ export function InteractiveBambooHairbrush({ active, renderPreview, engraving, p
       renderer.setSize(width, height, false);
       camera.aspect = width / height;
       const isCompact = window.matchMedia('(max-width: 520px)').matches;
+      currentDisplayScale = displayScale * (isCompact ? 0.86 : 1);
+      model.group.scale.setScalar(currentDisplayScale);
+      model.group.position.y = -0.18 - BRUSH_CENTER_Y * currentDisplayScale;
+      model.group.updateMatrixWorld(true);
+      floor.position.y = new THREE.Box3().setFromObject(model.group).min.y - 0.025 * currentDisplayScale;
       const frameHeight = isCompact ? 240 : height * 0.6;
       camera.zoom = Math.min(1, frameHeight / height);
       camera.position.set(0.04, 0.57, 3.75);
-      camera.lookAt(0.04, isCompact ? -1.2 : -0.76, 0);
+      camera.lookAt(0.04, isCompact ? -0.18 : -0.76, 0);
       camera.updateProjectionMatrix();
       scheduler?.invalidate();
     };
